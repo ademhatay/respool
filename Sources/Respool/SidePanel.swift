@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Combine
 import SwiftUI
 
@@ -21,6 +22,10 @@ final class PanelController: NSObject, NSWindowDelegate {
     private let panel: KeyablePanel
     private let library: Library
     private var keyMonitor: Any?
+    /// Watches clicks and Escape in other apps while the panel is shown, for the times the panel
+    /// does not have the keyboard: a click elsewhere closes it, and so does Escape with the
+    /// pointer over it.
+    private var outsideMonitors: [Any] = []
     private var lastHidden = Date.distantPast
     private var liveTimer: Timer?
     /// How far, and which way, the panel travels as it opens and closes.
@@ -107,7 +112,11 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     func toggle() {
-        if isShown {
+        if isShown, !panel.isKeyWindow {
+            // Shown but typing goes elsewhere (it was kept open and clicked away from): the first
+            // press hands it the keyboard, the next one closes it.
+            focus()
+        } else if isShown {
             hide()
         } else if Date().timeIntervalSince(lastHidden) > 0.25 {
             // Clicking the menu bar icon first dismisses the panel; do not reopen it on the same click.
@@ -118,7 +127,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     func show() {
         guard !isShown else {
             // Kept open and clicked away from: asking for it again gives it the keyboard back.
-            panel.makeKey()
+            focus()
             return
         }
         let mouse = NSEvent.mouseLocation
@@ -137,6 +146,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.orderFrontRegardless()
         panel.makeKey()
         isShown = true
+        watchOutside()
         library.panelDidOpen()
         liveTimer?.invalidate()
         liveTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -193,9 +203,38 @@ final class PanelController: NSObject, NSWindowDelegate {
         rememberFrame()
     }
 
+    /// Gives the shown panel the keyboard, with the cursor in the search field.
+    private func focus() {
+        panel.makeKey()
+        library.focusRequest += 1
+    }
+
+    private func watchOutside() {
+        stopWatchingOutside()
+        let clicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard let self, self.isShown, !self.library.staysOpen else { return }
+            let point = NSEvent.mouseLocation
+            if !self.panel.frame.contains(point), !self.detailPanel.frame.contains(point) { self.hide() }
+        }
+        if let clicks { outsideMonitors.append(clicks) }
+        // Keys typed into other apps reach Respool only with the Accessibility permission.
+        if AXIsProcessTrusted(), let escape = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
+            guard let self, self.isShown, event.keyCode == 53, self.panel.frame.contains(NSEvent.mouseLocation) else { return }
+            self.hide()
+        }) {
+            outsideMonitors.append(escape)
+        }
+    }
+
+    private func stopWatchingOutside() {
+        outsideMonitors.forEach(NSEvent.removeMonitor)
+        outsideMonitors = []
+    }
+
     func hide() {
         guard isShown else { return }
         isShown = false
+        stopWatchingOutside()
         isSettling = true
         lastHidden = Date()
         liveTimer?.invalidate()

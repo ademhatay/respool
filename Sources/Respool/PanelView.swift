@@ -87,6 +87,19 @@ struct PanelView: View {
                 .buttonStyle(.plain)
                 .help(L10n.clearSearch)
             }
+            // Whether the panel stays when something else is clicked, in sight and one click away.
+            Button {
+                library.staysOpen.toggle()
+            } label: {
+                Image(systemName: library.staysOpen ? "pin.fill" : "pin")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(library.staysOpen ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(HierarchicalShapeStyle.tertiary))
+                    .rotationEffect(.degrees(45))
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(library.staysOpen ? L10n.panelPinnedHelp : L10n.staysOpen)
             Menu {
                 Button(L10n.refresh) { library.refresh() }
                 Button(L10n.newTag) { library.tagEditor = TagEditor() }

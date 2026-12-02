@@ -475,6 +475,10 @@ enum L10n {
         tr("\(Format.count(chats)) sohbet · \(Format.count(projects)) proje bulundu", "Found \(Format.count(chats)) chats in \(Format.count(projects)) projects")
     }
     static var staysOpen: String { tr("Paneli açık tut", "Keep the panel open") }
+    static var panelPinnedHelp: String {
+        tr("Açık tutuluyor: başka yere tıklayınca kapanmaz. Kapatmak için kısayol ya da üzerindeyken Esc.",
+           "Kept open: a click elsewhere does not close it. Close it with the shortcut, or Escape over it.")
+    }
     static var goToMatch: String { tr("Eşleşen isteme git", "Go to the matching prompt") }
     static var followWork: String { tr("Sayacı kendiliğinden başlat", "Start the timer automatically") }
     static var usesEditorTerminal: String { tr("Editörün kendi terminalinde aç", "Open in the editor's own terminal") }
