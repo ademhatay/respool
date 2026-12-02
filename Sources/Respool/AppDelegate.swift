@@ -215,7 +215,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var parts: [String] = []
         if !library.attention.isEmpty { parts.append("\(library.attention.count)") }
         if let timer = library.runningTimer {
-            parts.append(Format.shortClock(Date().timeIntervalSince(timer.started)))
+            // The shown timer's clock, and how many more projects are being timed beside it.
+            let others = library.runningTimers.count - 1
+            parts.append(Format.shortClock(Date().timeIntervalSince(timer.started)) + (others > 0 ? " +\(others)" : ""))
         }
         button.imagePosition = parts.isEmpty ? .imageOnly : .imageLeading
         button.title = parts.isEmpty ? "" : " " + parts.joined(separator: " · ")

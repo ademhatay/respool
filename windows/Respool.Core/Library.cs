@@ -52,10 +52,10 @@ public sealed class Library : IDisposable
     public HashSet<string> AttentionSet { get; } = new();
     private readonly Dictionary<string, DateTimeOffset> _workingSince = new();
     private bool _hasLiveBaseline;
-    /// <summary>The last moment the automatic timer's project was seen at work; its stretch ends here.</summary>
-    private DateTimeOffset? _lastWork;
-    /// <summary>An automatic start sent to the database and not yet seen back, so it is not sent twice.</summary>
-    private (string Key, DateTimeOffset Since)? _pendingStart;
+    /// <summary>The last moment each project was seen at work; an automatic stretch ends here.</summary>
+    private readonly Dictionary<string, DateTimeOffset> _lastWork = new();
+    /// <summary>Automatic starts sent to the database and not yet seen back, so none is sent twice.</summary>
+    private readonly Dictionary<string, DateTimeOffset> _pendingStarts = new();
     /// <summary>Projects whose timer was stopped by hand while at work; not started again until they go quiet.</summary>
     private readonly HashSet<string> _stoppedByHand = new();
 
@@ -492,64 +492,67 @@ public sealed class Library : IDisposable
 
     // MARK: Time
 
-    public bool IsTiming(string key) => Current.RunningTimer?.ProjectKey == key;
+    public bool IsTiming(string key) => Current.RunningTimers.Any(timer => timer.ProjectKey == key);
 
     public TimeReport Report(TimePeriod period) => Current.TimeReports.GetValueOrDefault(period) ?? TimeReport.Empty;
 
     public double TimeFor(string key, TimePeriod period) => Report(period).Rows.FirstOrDefault(row => row.Key == key)?.Total ?? 0;
 
-    /// <summary>Starts the timer by hand. A timer started this way is never stopped on its own.</summary>
+    /// <summary>
+    /// Starts the timer by hand. Only one runs by hand, so another started by hand stops; an
+    /// automatic one for the same project gives way to it. It is never stopped on its own.
+    /// </summary>
     public void StartTimer(string key)
     {
-        if (IsTiming(key)) return;
-        _pendingStart = null;
+        if (Current.RunningTimers.Any(timer => timer.ProjectKey == key && !timer.IsAutomatic)) return;
+        _pendingStarts.Remove(key);
         _stoppedByHand.Remove(key);
         var now = Now;
         Write(db =>
         {
-            CloseTimers(db, now);
+            db.Run("UPDATE time_entries SET ended = $1, open = 0 WHERE open = 1 AND (auto = 0 OR project_key = $2)", now, key);
+            db.Run("DELETE FROM time_entries WHERE open = 0 AND ended - started < 10");
             db.Run("INSERT INTO time_entries(project_key, started, ended, open, auto) VALUES($1, $2, $2, 1, 0)", key, now);
         });
     }
 
-    /// <summary>Stops the timer by hand. While its project's chats are at work, it is not started again on its own.</summary>
-    public void StopTimer()
+    /// <summary>
+    /// Stops a project's timer by hand, or the one shown when none is named. While the project's
+    /// chats are at work, it is not started again on its own.
+    /// </summary>
+    public void StopTimer(string? key = null)
     {
-        if (Current.RunningTimer is not { } timer) return;
-        if (Live.Values.Any(session => session.State != LiveState.Idle && ProjectOf(session) == timer.ProjectKey))
-            _stoppedByHand.Add(timer.ProjectKey);
-        _pendingStart = null;
-        _lastWork = null;
-        EndTimer(DateTimeOffset.Now);
+        key ??= Current.RunningTimer?.ProjectKey;
+        if (key is null) return;
+        if (Live.Values.Any(session => session.State != LiveState.Idle && ProjectOf(session) == key)) _stoppedByHand.Add(key);
+        _pendingStarts.Remove(key);
+        _lastWork.Remove(key);
+        foreach (var timer in Current.RunningTimers.Where(timer => timer.ProjectKey == key)) End(timer, DateTimeOffset.Now);
     }
 
-    /// <summary>The computer is going to sleep. An automatic timer ends where the work last was.</summary>
+    /// <summary>The computer is going to sleep. An automatic stretch ends where its work last was.</summary>
     public void PauseForSleep()
     {
-        if (Current.RunningTimer is not { } timer) return;
-        EndTimer(timer.IsAutomatic ? _lastWork ?? DateTimeOffset.Now : DateTimeOffset.Now);
-        _lastWork = null;
-        _pendingStart = null;
+        foreach (var timer in Current.RunningTimers)
+            End(timer, timer.IsAutomatic ? _lastWork.GetValueOrDefault(timer.ProjectKey, DateTimeOffset.Now) : DateTimeOffset.Now);
+        _lastWork.Clear();
+        _pendingStarts.Clear();
     }
 
-    /// <summary>Ends the running stretch at a moment, never before it began.</summary>
-    private void EndTimer(DateTimeOffset at)
+    /// <summary>Ends one running stretch at a moment, never before it began. A few seconds was a slip.</summary>
+    private void End(RunningTimer timer, DateTimeOffset at)
     {
-        if (Current.RunningTimer is not { } timer) return;
         var end = Math.Max(Time.Seconds(at), Time.Seconds(timer.Started));
-        Write(db => CloseTimers(db, end));
+        Write(db =>
+        {
+            db.Run("UPDATE time_entries SET ended = $1, open = 0 WHERE id = $2 AND open = 1", end, timer.Id);
+            db.Run("DELETE FROM time_entries WHERE open = 0 AND ended - started < 10");
+        });
     }
 
     public void ToggleTimer(string key)
     {
-        if (IsTiming(key)) StopTimer(); else StartTimer(key);
-    }
-
-    private static void CloseTimers(Database db, double at)
-    {
-        db.Run("UPDATE time_entries SET ended = $1, open = 0 WHERE open = 1", at);
-        // A stretch of a few seconds was a slip.
-        db.Run("DELETE FROM time_entries WHERE open = 0 AND ended - started < 10");
+        if (IsTiming(key)) StopTimer(key); else StartTimer(key);
     }
 
     public void DeleteLastTimeEntry(string key)
@@ -571,10 +574,10 @@ public sealed class Library : IDisposable
     /// <summary>Every 30 seconds while a timer runs, so a crash loses little.</summary>
     public void RecordHeartbeat()
     {
-        if (Current.RunningTimer is not { } timer) return;
+        if (Current.RunningTimers.Count == 0) return;
         try
         {
-            lock (_userLock) _userDb.Run("UPDATE time_entries SET ended = $1 WHERE id = $2 AND open = 1", Now, timer.Id);
+            lock (_userLock) _userDb.Run("UPDATE time_entries SET ended = $1 WHERE open = 1", Now);
         }
         catch (Microsoft.Data.Sqlite.SqliteException) { }
         catch (ObjectDisposedException) { }
@@ -920,67 +923,46 @@ public sealed class Library : IDisposable
     }
 
     /// <summary>
-    /// Runs the timer while a chat is at work, when that is turned on: a chat is at work while it is
-    /// working or waiting for an answer. The timer starts for such a project, moves when the work
-    /// moves, and stops once the project has been quiet for the chosen delay, ending where the work
-    /// last was. A timer started by hand is left alone.
+    /// Times every project while a chat of it is at work (working or waiting for an answer), when
+    /// that is turned on. Each such project has its own automatic timer, so chats running side by
+    /// side in different apps are all counted; a timer stops once its project has been quiet for the
+    /// chosen delay, ending where the work last was. A timer started by hand is left alone.
     /// </summary>
     private void FollowWork(IReadOnlyDictionary<string, LiveSession> current, DateTimeOffset now)
     {
-        // The projects at work, the one with the most recent activity first.
         var active = current.Values
             .Where(session => session.State != LiveState.Idle)
-            .Select(session => (Key: ProjectOf(session), Last: Session(session.SessionId)?.LastActivity ?? DateTimeOffset.MaxValue))
-            .Where(entry => entry.Key is not null && !Current.Hidden.Contains(entry.Key))
-            .OrderByDescending(entry => entry.Last).ThenBy(entry => entry.Key, StringComparer.Ordinal)
-            .Select(entry => entry.Key!)
-            .Distinct()
-            .ToList();
+            .Select(ProjectOf)
+            .Where(key => key is not null && !Current.Hidden.Contains(key))
+            .Select(key => key!)
+            .ToHashSet();
+        foreach (var key in active) _lastWork[key] = now;
         // A project that has gone quiet may be started on its own again.
         _stoppedByHand.IntersectWith(active);
         if (!Settings.StartsTimerAutomatically) return;
-        var candidates = active.Where(key => !_stoppedByHand.Contains(key)).ToList();
 
-        if (Current.RunningTimer is not { } timer)
-        {
-            if (_pendingStart is { } pending && (now - pending.Since).TotalSeconds < 15) return;
-            _pendingStart = null;
-            if (candidates.Count > 0) StartAutomatically(candidates[0], now, null);
-            return;
-        }
-        if (!timer.IsAutomatic) return;
-        if (_pendingStart?.Key == timer.ProjectKey) _pendingStart = null;
-        if (active.Contains(timer.ProjectKey))
-        {
-            _lastWork = now;
-            return;
-        }
-        // After a restart the last moment of work is not known; the quiet is counted from now.
-        var quietSince = _lastWork ?? now;
-        _lastWork = quietSince;
-        if (candidates.Count > 0)
-        {
-            // Another project is at work: the stretch moves there, ending where this one's work did.
-            StartAutomatically(candidates[0], now, quietSince);
-        }
-        else if ((now - quietSince).TotalSeconds > Settings.IdleGap * 60.0)
-        {
-            _lastWork = null;
-            EndTimer(quietSince);
-        }
-    }
+        var timed = Current.RunningTimers.Select(timer => timer.ProjectKey).ToHashSet();
+        foreach (var key in _pendingStarts.Keys.Where(key => timed.Contains(key) || (now - _pendingStarts[key]).TotalSeconds >= 15).ToList())
+            _pendingStarts.Remove(key);
 
-    private void StartAutomatically(string key, DateTimeOffset now, DateTimeOffset? endPrevious)
-    {
-        _pendingStart = (key, now);
-        _lastWork = now;
-        var started = Time.Seconds(now);
-        var ended = endPrevious is { } end ? Math.Max(Time.Seconds(end), Current.RunningTimer is { } running ? Time.Seconds(running.Started) : 0) : started;
-        Write(db =>
+        foreach (var key in active.Order(StringComparer.Ordinal))
         {
-            CloseTimers(db, ended);
-            db.Run("INSERT INTO time_entries(project_key, started, ended, open, auto) VALUES($1, $2, $2, 1, 1)", key, started);
-        });
+            if (timed.Contains(key) || _stoppedByHand.Contains(key) || _pendingStarts.ContainsKey(key)) continue;
+            _pendingStarts[key] = now;
+            var started = Time.Seconds(now);
+            Write(db => db.Run("INSERT INTO time_entries(project_key, started, ended, open, auto) VALUES($1, $2, $2, 1, 1)", key, started));
+        }
+        foreach (var timer in Current.RunningTimers.Where(timer => timer.IsAutomatic && !active.Contains(timer.ProjectKey)))
+        {
+            // After a restart the last moment of work is not known; the quiet is counted from now.
+            var quietSince = _lastWork.GetValueOrDefault(timer.ProjectKey, now);
+            _lastWork[timer.ProjectKey] = quietSince;
+            if ((now - quietSince).TotalSeconds > Settings.IdleGap * 60.0)
+            {
+                _lastWork.Remove(timer.ProjectKey);
+                End(timer, quietSince);
+            }
+        }
     }
 
     // MARK: Opening

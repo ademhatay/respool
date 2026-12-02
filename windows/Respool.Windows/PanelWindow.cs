@@ -426,27 +426,35 @@ public sealed partial class PanelWindow : Window
         DragArea(_footer);
     }
 
+    /// <summary>A line for every timer running, the one started by hand first.</summary>
     private void PaintTimerBar()
     {
-        if (Library.Current.RunningTimer is not { } timer)
+        var timers = Library.Current.RunningTimers.OrderBy(timer => timer.IsAutomatic).ThenBy(timer => timer.Started).ToList();
+        if (timers.Count == 0)
         {
             _timerBar.Content = null;
             return;
         }
-        var elapsed = (DateTimeOffset.Now - timer.Started).TotalSeconds;
-        var row = Ui.Row(
-            new UIElement[] { Ui.Dot(7, T.Accent), Ui.Label(timer.ProjectName, 12, T.Text, FontWeights.Medium) },
-            null,
-            new UIElement[]
-            {
-                Ui.Label(Format.Clock(elapsed), 12, T.Secondary),
-                new Border
+        var lines = new List<UIElement> { Ui.Hairline() };
+        foreach (var timer in timers)
+        {
+            var elapsed = (DateTimeOffset.Now - timer.Started).TotalSeconds;
+            var key = timer.ProjectKey;
+            var row = Ui.Row(
+                new UIElement[] { Ui.Dot(7, T.Accent), Ui.Label(timer.ProjectName, 12, T.Text, FontWeights.Medium) },
+                null,
+                new UIElement[]
                 {
-                    Width = 20, Height = 20, CornerRadius = new CornerRadius(10), Background = T.Overlay(0.09),
-                    Child = Ui.IconButton(Theme.Glyph.Stop, () => Library.StopTimer(), L.StopTimer, 8, T.Secondary, 20, 20),
-                },
-            });
-        _timerBar.Content = Ui.VStack(0, Ui.Hairline(), new Border { Child = row, Padding = new Thickness(18, 0, 14, 0), Height = 34 });
+                    Ui.Label(Format.Clock(elapsed), 12, T.Secondary),
+                    new Border
+                    {
+                        Width = 20, Height = 20, CornerRadius = new CornerRadius(10), Background = T.Overlay(0.09),
+                        Child = Ui.IconButton(Theme.Glyph.Stop, () => Library.StopTimer(key), L.StopTimer, 8, T.Secondary, 20, 20),
+                    },
+                });
+            lines.Add(new Border { Child = row, Padding = new Thickness(18, 0, 14, 0), Height = 34 });
+        }
+        _timerBar.Content = Ui.VStack(0, lines.ToArray());
     }
 
     // MARK: Keys

@@ -67,8 +67,10 @@ what order, and whether rows are compact.
   when the Mac sleeps), and automatic time worked out from when prompts were typed and
   answered. The timer also runs by itself while a chat is at work (on unless you turn it off
   in Settings): it starts for a project when one of its chats is working or waiting for an
-  answer, moves when the work moves to another project, and stops once the project has been
-  quiet for the delay you choose (5, 15 or 20 minutes). The stretch then ends where the work
+  answer, wherever the chat runs (the Claude app, a terminal, an editor's terminal), and stops
+  once the project has been quiet for the delay you choose (5, 15 or 20 minutes). Each project
+  at work has its own automatic timer, so chats running side by side in different projects are
+  all counted; the totals count a minute spent in two projects once. The stretch then ends where the work
   last was, so the wait is not counted. A timer stopped by hand is not started again until its
   chats have gone quiet, and a timer started by hand is never stopped on its own. Moments of
   automatic time closer together than the same delay count as one stretch of work. Automatic time measures time with Claude Code, not time spent in

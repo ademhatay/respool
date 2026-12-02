@@ -19,7 +19,10 @@ public sealed class Snapshot
     public IReadOnlyList<SessionRecord>? Tagged { get; init; }
     public IReadOnlySet<string> Hidden { get; init; } = new HashSet<string>();
     public IReadOnlyDictionary<TimePeriod, TimeReport> TimeReports { get; init; } = new Dictionary<TimePeriod, TimeReport>();
+    /// <summary>The timer shown: the one started by hand, else the latest automatic one.</summary>
     public RunningTimer? RunningTimer { get; init; }
+    /// <summary>Every timer running: one automatic timer per project at work, and at most one by hand.</summary>
+    public IReadOnlyList<RunningTimer> RunningTimers { get; init; } = Array.Empty<RunningTimer>();
     public IReadOnlyDictionary<string, TimeEntry> LastTimeEntries { get; init; } = new Dictionary<string, TimeEntry>();
     /// <summary>All the timer's stretches by project, for the project card.</summary>
     public IReadOnlyDictionary<string, IReadOnlyList<Span>> TimerSpans { get; init; } = new Dictionary<string, IReadOnlyList<Span>>();
@@ -267,7 +270,8 @@ public static class SnapshotBuilder
             Tagged = tagged,
             Hidden = hidden,
             TimeReports = time.Reports,
-            RunningTimer = time.Running,
+            RunningTimer = time.Running.FirstOrDefault(timer => !timer.IsAutomatic) ?? time.Running.MaxBy(timer => timer.Started),
+            RunningTimers = time.Running,
             LastTimeEntries = time.LastEntries,
             TimerSpans = time.TimerSpans,
             SessionHosts = sessionHosts,
@@ -319,7 +323,7 @@ public static class SnapshotBuilder
 
     private sealed record TimeResult(
         IReadOnlyDictionary<TimePeriod, TimeReport> Reports,
-        RunningTimer? Running,
+        IReadOnlyList<RunningTimer> Running,
         IReadOnlyDictionary<string, TimeEntry> LastEntries,
         IReadOnlyDictionary<string, IReadOnlyList<Span>> TimerSpans);
 
@@ -339,7 +343,7 @@ public static class SnapshotBuilder
         var earliest = starts.Values.Min();
 
         var manual = new Dictionary<string, List<Span>>();
-        RunningTimer? running = null;
+        var running = new List<RunningTimer>();
         var lastEntries = new Dictionary<string, TimeEntry>();
         foreach (var row in db.Query("SELECT id, project_key, started, ended, open, auto FROM time_entries ORDER BY id"))
         {
@@ -349,7 +353,7 @@ public static class SnapshotBuilder
             Span span;
             if (row.Flag(4))
             {
-                running = new RunningTimer(row.GetInt64(0), key, nameOf(key), Time.FromSeconds(started), row.Flag(5));
+                running.Add(new RunningTimer(row.GetInt64(0), key, nameOf(key), Time.FromSeconds(started), row.Flag(5)));
                 span = new Span(started, nowSeconds);
             }
             else
@@ -397,7 +401,7 @@ public static class SnapshotBuilder
                 var guessed = TimeMath.Clipped(automatic.GetValueOrDefault(key) ?? new List<Span>(), from, nowSeconds);
                 var union = TimeMath.Merged(timed.Concat(guessed));
                 var total = TimeMath.Length(union);
-                if (total < 60 && running?.ProjectKey != key) continue;
+                if (total < 60 && !running.Any(timer => timer.ProjectKey == key)) continue;
                 var row = new ProjectTime(key, nameOf(key), TimeMath.Length(timed), TimeMath.Length(guessed), total, colors.GetValueOrDefault(key));
                 if (period == TimePeriod.Today) row = row with { Timed = timed, Guessed = guessed };
                 rows.Add((row, union));

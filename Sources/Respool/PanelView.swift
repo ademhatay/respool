@@ -43,7 +43,8 @@ struct PanelView: View {
                 }
                 content
             }
-            if let timer = library.runningTimer {
+            // Every timer running, the one started by hand first; each project at work has its own.
+            ForEach(library.runningTimers.sorted { ($0.isAutomatic ? 1 : 0, $0.started) < ($1.isAutomatic ? 1 : 0, $1.started) }, id: \.id) { timer in
                 TimerBar(library: library, timer: timer)
             }
             footer
@@ -1984,6 +1985,12 @@ struct TimerBar: View {
             Text(timer.projectName)
                 .font(.system(size: 12, weight: .medium))
                 .lineLimit(1)
+            if timer.isAutomatic {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.tertiary)
+                    .help(L10n.followWork)
+            }
             Spacer(minLength: 8)
             TimelineView(.periodic(from: timer.started, by: 1)) { context in
                 Text(Format.clock(context.date.timeIntervalSince(timer.started)))
@@ -1992,7 +1999,7 @@ struct TimerBar: View {
                     .foregroundStyle(.secondary)
             }
             Button {
-                library.stopTimer()
+                library.stopTimer(forProject: timer.projectKey)
             } label: {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 8))

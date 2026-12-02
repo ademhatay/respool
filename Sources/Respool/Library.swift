@@ -196,7 +196,12 @@ final class Library: ObservableObject {
     }
     /// How long each project was worked on, for each period the panel can show.
     @Published private(set) var timeReports: [TimePeriod: TimeReport] = [:]
+    /// The timer shown in the menu bar and under the list: the one started by hand, else the
+    /// latest automatic one.
     @Published private(set) var runningTimer: RunningTimer?
+    /// Every timer running now. Each project at work has its own automatic one; at most one
+    /// runs by hand.
+    @Published private(set) var runningTimers: [RunningTimer] = []
     /// The last stretch the timer measured for each project, which can be taken back.
     @Published private(set) var lastTimeEntries: [String: TimeEntry] = [:]
     @Published var timePeriod: TimePeriod {
@@ -227,12 +232,12 @@ final class Library: ObservableObject {
     @Published var startsTimerAutomatically: Bool {
         didSet { UserDefaults.standard.set(startsTimerAutomatically, forKey: "startsTimerAutomatically") }
     }
-    /// The last moment the automatic timer's project was seen at work. The stretch ends here,
-    /// not when the quiet is noticed.
-    private var lastWork: Date?
-    /// The project an automatic timer was just started for, until the database says it runs.
+    /// The last moment each project was seen at work. An automatic stretch ends here, not when
+    /// the quiet is noticed.
+    private var lastWork: [String: Date] = [:]
+    /// Projects an automatic timer was just started for, until the database says it runs.
     /// Keeps a second start from going out in the meantime.
-    private var pendingStart: (key: String, since: Date)?
+    private var pendingStarts: [String: Date] = [:]
     /// Projects whose timer was stopped by hand while they were at work. They are not started
     /// again on their own until their chats have gone quiet once.
     private var stoppedByHand: Set<String> = []
@@ -389,6 +394,7 @@ final class Library: ObservableObject {
         var week: [DaySummary] = []
         var timeReports: [TimePeriod: TimeReport] = [:]
         var runningTimer: RunningTimer?
+        var runningTimers: [RunningTimer] = []
         var lastTimeEntries: [String: TimeEntry] = [:]
         var openMethods: [String: OpenMethod] = [:]
         var sessionHosts: [String: OpenMethod] = [:]
@@ -448,6 +454,7 @@ final class Library: ObservableObject {
         week = snapshot.week
         timeReports = snapshot.timeReports
         runningTimer = snapshot.runningTimer
+        runningTimers = snapshot.runningTimers
         lastTimeEntries = snapshot.lastTimeEntries
         projectOpenMethods = snapshot.openMethods
         sessionHosts = snapshot.sessionHosts
@@ -755,16 +762,19 @@ final class Library: ObservableObject {
             guard let raw = row.text(1), let started = row.double(2), let ended = row.double(3) else { return }
             let key = resolve(raw), id = Int64(row.int(0))
             if row.int(4) == 1 {
-                snapshot.runningTimer = RunningTimer(
+                snapshot.runningTimers.append(RunningTimer(
                     id: id, projectKey: key, projectName: name(key), started: Date(timeIntervalSince1970: started),
                     isAutomatic: row.int(5) == 1
-                )
+                ))
                 manual[key, default: []].append(TimeSpan(start: started, end: nowStamp))
             } else {
                 snapshot.lastTimeEntries[key] = TimeEntry(id: id, length: ended - started)
                 manual[key, default: []].append(TimeSpan(start: started, end: ended))
             }
         }
+
+        snapshot.runningTimer = snapshot.runningTimers.first { !$0.isAutomatic }
+            ?? snapshot.runningTimers.max { $0.started < $1.started }
 
         var automatic: [String: [TimeSpan]] = [:]
         if arrangement.automaticTime {
@@ -801,7 +811,7 @@ final class Library: ObservableObject {
                 let both = TimeMath.merged(timed + guessed)
                 let total = TimeMath.length(both)
                 // Under a minute is not worth a row, unless its timer is running right now.
-                guard total >= 60 || snapshot.runningTimer?.projectKey == key else { continue }
+                guard total >= 60 || snapshot.runningTimers.contains(where: { $0.projectKey == key }) else { continue }
                 var row = ProjectTime(
                     key: key, name: name(key), manual: TimeMath.length(timed),
                     automatic: TimeMath.length(guessed), total: total, color: colors[key]
@@ -1473,64 +1483,46 @@ final class Library: ObservableObject {
         if updated != attention { attention = updated }
     }
 
-    /// Runs the timer while a chat is at work, when that is turned on in Settings. A chat is at
-    /// work while it is working or waiting for an answer. A timer started by hand is left alone.
+    /// Times every project while a chat of it is at work, when that is turned on in Settings. A
+    /// chat is at work while it is working or waiting for an answer. Each such project has its own
+    /// automatic timer, so chats running side by side in different apps are all counted; a timer
+    /// stops once its project has been quiet for the delay. A timer started by hand is left alone.
     private func followWork(in current: [String: LiveSession], now: Date) {
-        // The projects at work, the one with the most recent activity first.
-        var active: [String] = []
         // A chat too new to be in the index belongs to the project of another chat in its folder.
         var projectOfFolder: [String: String] = [:]
         for session in allSessions.values where !session.cwd.isEmpty { projectOfFolder[session.cwd] = session.projectKey }
-        let busy = current
-            .filter { $0.value.state != .idle }
-            .compactMap { id, live -> (key: String, last: Date)? in
-                if let session = allSessions[id] { return (session.projectKey, session.lastActivity ?? .distantPast) }
-                guard let cwd = live.cwd, let key = projectOfFolder[cwd] else { return nil }
-                // Newer than anything indexed, so it comes first.
-                return (key, .distantFuture)
-            }
-            .filter { !hiddenProjects.contains($0.key) }
-            .sorted { $0.last == $1.last ? $0.key < $1.key : $0.last > $1.last }
-        for entry in busy where !active.contains(entry.key) { active.append(entry.key) }
+        var active = Set<String>()
+        for (id, session) in current where session.state != .idle {
+            let key = allSessions[id]?.projectKey ?? session.cwd.flatMap { projectOfFolder[$0] }
+            if let key, !hiddenProjects.contains(key) { active.insert(key) }
+        }
+        for key in active { lastWork[key] = now }
         // A project that has gone quiet may be started on its own again.
         stoppedByHand.formIntersection(active)
         guard startsTimerAutomatically else { return }
-        let candidates = active.filter { !stoppedByHand.contains($0) }
 
-        guard let timer = runningTimer else {
-            if let pending = pendingStart, now.timeIntervalSince(pending.since) < 15 { return }
-            pendingStart = nil
-            if let key = candidates.first { startAutomatically(key, now: now, endingPrevious: nil) }
-            return
-        }
-        guard timer.isAutomatic else { return }
-        if pendingStart?.key == timer.projectKey { pendingStart = nil }
-        if active.contains(timer.projectKey) {
-            lastWork = now
-            return
-        }
-        // After a restart the last moment of work is not known; the quiet is counted from now.
-        let quietSince = lastWork ?? now
-        lastWork = quietSince
-        if let next = candidates.first {
-            // Another project is at work: the stretch moves there, ending where this one's work did.
-            startAutomatically(next, now: now, endingPrevious: quietSince)
-        } else if now.timeIntervalSince(quietSince) > TimeInterval(idleGapMinutes * 60) {
-            lastWork = nil
-            endTimer(at: quietSince)
-        }
-    }
+        let automatic = runningTimers.filter(\.isAutomatic)
+        let timed = Set(runningTimers.map(\.projectKey))
+        for key in timed { pendingStarts[key] = nil }
+        pendingStarts = pendingStarts.filter { now.timeIntervalSince($0.value) < 15 }
 
-    private func startAutomatically(_ key: String, now: Date, endingPrevious end: Date?) {
-        pendingStart = (key, now)
-        lastWork = now
-        let started = now.timeIntervalSince1970
-        let ended = end.map { max($0.timeIntervalSince1970, runningTimer?.started.timeIntervalSince1970 ?? 0) } ?? started
-        write { db in
-            try Self.closeTimers(db, at: ended)
-            try db.run(
-                "INSERT INTO time_entries(project_key, started, ended, open, auto) VALUES(?, ?, ?, 1, 1)", [key, started, started]
-            )
+        for key in active.sorted() where !timed.contains(key) && !stoppedByHand.contains(key) && pendingStarts[key] == nil {
+            pendingStarts[key] = now
+            let started = now.timeIntervalSince1970
+            write { db in
+                try db.run(
+                    "INSERT INTO time_entries(project_key, started, ended, open, auto) VALUES(?, ?, ?, 1, 1)", [key, started, started]
+                )
+            }
+        }
+        for timer in automatic where !active.contains(timer.projectKey) {
+            // After a restart the last moment of work is not known; the quiet is counted from now.
+            let quietSince = lastWork[timer.projectKey] ?? now
+            lastWork[timer.projectKey] = quietSince
+            if now.timeIntervalSince(quietSince) > TimeInterval(idleGapMinutes * 60) {
+                lastWork[timer.projectKey] = nil
+                end(timer, at: quietSince)
+            }
         }
     }
 
@@ -1983,63 +1975,66 @@ final class Library: ObservableObject {
     }
 
     func isTiming(_ key: String) -> Bool {
-        runningTimer?.projectKey == key
+        runningTimers.contains { $0.projectKey == key }
     }
 
     /// Starts the timer for a project. Only one runs at a time, so any other is stopped.
     /// Starts the timer by hand. A timer started this way is never stopped on its own.
+    /// Starts the timer by hand. Only one runs by hand, so another started by hand stops; an
+    /// automatic one for the same project gives way to it. It is never stopped on its own.
     func startTimer(forProject key: String) {
-        guard !isTiming(key) else { return }
-        pendingStart = nil
+        guard !runningTimers.contains(where: { $0.projectKey == key && !$0.isAutomatic }) else { return }
+        pendingStarts[key] = nil
         stoppedByHand.remove(key)
         let now = Date().timeIntervalSince1970
         write { db in
-            try Self.closeTimers(db, at: now)
-            try db.run("INSERT INTO time_entries(project_key, started, ended, open) VALUES(?, ?, ?, 1)", [key, now, now])
+            try db.run(
+                "UPDATE time_entries SET ended = ?, open = 0 WHERE open = 1 AND (auto = 0 OR project_key = ?)", [now, key]
+            )
+            try db.exec("DELETE FROM time_entries WHERE open = 0 AND ended - started < 10")
+            try db.run("INSERT INTO time_entries(project_key, started, ended, open, auto) VALUES(?, ?, ?, 1, 0)", [key, now, now])
         }
     }
 
-    /// Stops the timer by hand. While its project's chats are still at work, it is not started
-    /// again on its own.
-    func stopTimer() {
-        guard let timer = runningTimer else { return }
-        if live.contains(where: { allSessions[$0.key]?.projectKey == timer.projectKey && $0.value.state != .idle }) {
-            stoppedByHand.insert(timer.projectKey)
+    /// Stops a project's timer by hand, or the one shown when no project is named. While the
+    /// project's chats are still at work, it is not started again on its own.
+    func stopTimer(forProject key: String? = nil) {
+        guard let key = key ?? runningTimer?.projectKey else { return }
+        if live.contains(where: { allSessions[$0.key]?.projectKey == key && $0.value.state != .idle }) {
+            stoppedByHand.insert(key)
         }
-        pendingStart = nil
-        lastWork = nil
-        endTimer(at: Date())
+        pendingStarts[key] = nil
+        lastWork[key] = nil
+        for timer in runningTimers where timer.projectKey == key { end(timer, at: Date()) }
     }
 
-    /// The Mac is going to sleep. An automatic timer ends where the work last was.
+    /// The Mac is going to sleep. An automatic stretch ends where its work last was.
     func pauseForSleep() {
-        guard let timer = runningTimer else { return }
-        endTimer(at: timer.isAutomatic ? (lastWork ?? Date()) : Date())
-        lastWork = nil
-        pendingStart = nil
+        for timer in runningTimers {
+            end(timer, at: timer.isAutomatic ? (lastWork[timer.projectKey] ?? Date()) : Date())
+        }
+        lastWork = [:]
+        pendingStarts = [:]
     }
 
-    /// Ends the running stretch at a moment, which is never before it began.
-    private func endTimer(at moment: Date) {
-        guard let timer = runningTimer else { return }
+    /// Ends one running stretch at a moment, never before it began. A stretch of a few seconds
+    /// was a slip and is dropped.
+    private func end(_ timer: RunningTimer, at moment: Date) {
         let end = max(moment, timer.started).timeIntervalSince1970
-        write { db in try Self.closeTimers(db, at: end) }
+        write { db in
+            try db.run("UPDATE time_entries SET ended = ?, open = 0 WHERE id = ? AND open = 1", [end, timer.id])
+            try db.exec("DELETE FROM time_entries WHERE open = 0 AND ended - started < 10")
+        }
     }
 
     func toggleTimer(forProject key: String) {
-        if isTiming(key) { stopTimer() } else { startTimer(forProject: key) }
+        if isTiming(key) { stopTimer(forProject: key) } else { startTimer(forProject: key) }
     }
 
     /// Takes back the last stretch the timer measured for a project.
     func deleteLastTimeEntry(forProject key: String) {
         guard let entry = lastTimeEntries[key] else { return }
         write { db in try db.run("DELETE FROM time_entries WHERE id = ? AND open = 0", [entry.id]) }
-    }
-
-    /// Ends whatever is running. A stretch of a few seconds was a slip of the hand and is dropped.
-    private static func closeTimers(_ db: Database, at now: Double) throws {
-        try db.run("UPDATE time_entries SET ended = ?, open = 0 WHERE open = 1", [now])
-        try db.exec("DELETE FROM time_entries WHERE open = 0 AND ended - started < 10")
     }
 
     /// Called once when the app starts. A timer left running is picked up again if the app was
@@ -2053,17 +2048,15 @@ final class Library: ObservableObject {
 
     /// Notes that the timer is still running, so that a crash or a power cut loses a minute at most.
     func recordHeartbeat() {
-        guard let timer = runningTimer else { return }
+        guard !runningTimers.isEmpty else { return }
         let now = Date().timeIntervalSince1970
-        write { db in try db.run("UPDATE time_entries SET ended = ? WHERE id = ? AND open = 1", [now, timer.id]) }
+        write { db in try db.run("UPDATE time_entries SET ended = ? WHERE open = 1", [now]) }
     }
 
     /// The same, done before returning, for when the app is about to quit.
     func recordHeartbeatSync() {
-        guard let timer = runningTimer else { return }
-        _ = try? userDB.run(
-            "UPDATE time_entries SET ended = ? WHERE id = ? AND open = 1", [Date().timeIntervalSince1970, timer.id]
-        )
+        guard !runningTimers.isEmpty else { return }
+        _ = try? userDB.run("UPDATE time_entries SET ended = ? WHERE open = 1", [Date().timeIntervalSince1970])
     }
 
     // MARK: - Quick capture

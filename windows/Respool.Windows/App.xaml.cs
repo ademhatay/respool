@@ -150,7 +150,12 @@ public partial class App : Application, IAppHost
         var parts = new List<string> { "Respool" };
         var waiting = Library.NeedsYou.Count;
         if (waiting > 0) parts.Add(waiting.ToString());
-        if (Library.Current.RunningTimer is { } timer) parts.Add($"{timer.ProjectName} {Format.ShortClock((DateTimeOffset.Now - timer.Started).TotalSeconds)}");
+        if (Library.Current.RunningTimer is { } timer)
+        {
+            // The shown timer, and how many more projects are being timed beside it.
+            var others = Library.Current.RunningTimers.Count - 1;
+            parts.Add($"{timer.ProjectName} {Format.ShortClock((DateTimeOffset.Now - timer.Started).TotalSeconds)}" + (others > 0 ? $" +{others}" : ""));
+        }
         var text = string.Join(" · ", parts);
         _tray.Text = text.Length > 63 ? text[..63] : text;
     }
