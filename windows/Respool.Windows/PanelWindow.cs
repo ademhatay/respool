@@ -49,11 +49,17 @@ public sealed partial class PanelWindow : Window
     private SettingsPage? _settingsPage;
     private ReleaseNotesPage? _releasePage;
     private readonly DetailCard _card;
+    private readonly OutsideWatch _outside;
 
     public PanelWindow(IAppHost host)
     {
         _host = host;
         _card = new DetailCard(host);
+        // A click elsewhere closes the panel unless it is kept open, even when it never became the
+        // active window; Escape with the pointer over it closes it without a click first.
+        _outside = new OutsideWatch(new Window[] { this, _card },
+            () => { if (IsVisible && !_animating && !Settings.StaysOpen) HidePanel(); },
+            () => { if (IsVisible && !_animating) HidePanel(); });
         Title = "Respool";
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -147,7 +153,10 @@ public sealed partial class PanelWindow : Window
 
     public void TogglePanel()
     {
-        if (IsVisible && !_animating) HidePanel();
+        // Shown but not active (kept open and clicked away from): the first press hands it the
+        // keyboard, the next one closes it.
+        if (IsVisible && !_animating && !IsActive) { Activate(); FocusSearch(); }
+        else if (IsVisible && !_animating) HidePanel();
         else if ((DateTime.UtcNow - _hiddenAt).TotalSeconds > 0.25) ShowPanel();
     }
 
@@ -188,11 +197,13 @@ public sealed partial class PanelWindow : Window
         FocusSearch();
         _liveTimer.Start();
         _clock.Start();
+        _outside.Start();
     }
 
     public void HidePanel()
     {
         if (!IsVisible) return;
+        _outside.Stop();
         _card.HideCard();
         _liveTimer.Stop();
         _clock.Stop();
@@ -651,7 +662,13 @@ public sealed partial class PanelWindow : Window
             ? Ui.IconButton(Theme.Glyph.Clear, () => { _search.Text = ""; FocusSearch(); }, L.ClearSearch, 10, T.Tertiary, 20, 20)
             : null;
         var close = Ui.IconButton(Theme.Glyph.Close, HidePanel, L.Close, 10, T.Secondary, 22, 22);
-        var row = Ui.Row(new UIElement[] { Ui.Icon(Theme.Glyph.Search, 13, T.Secondary) }, _searchView, new UIElement?[] { clear, more, close }, 6);
+        // Whether the panel stays when something else is clicked, in sight and one click away.
+        var pin = Ui.IconButton(Theme.Glyph.Pin, () =>
+        {
+            Library.ChangeSettings(settings => settings.StaysOpen = !settings.StaysOpen, reload: false);
+            Rebuild();
+        }, Settings.StaysOpen ? L.PanelPinnedHelp : L.StaysOpen, 12, Settings.StaysOpen ? T.Accent : T.Tertiary, 22, 22);
+        var row = Ui.Row(new UIElement[] { Ui.Icon(Theme.Glyph.Search, 13, T.Secondary) }, _searchView, new UIElement?[] { clear, pin, more, close }, 6);
         var field = new Border { Child = row, Height = 38, Padding = new Thickness(12, 0, 8, 0), CornerRadius = new CornerRadius(10), Background = T.Overlay(0.07) };
         _searchBar = new Grid { Background = Brushes.Transparent };
         _searchBar.Children.Add(new Border { Child = field, Margin = new Thickness(12, 12, 12, 4) });

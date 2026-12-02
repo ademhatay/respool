@@ -188,6 +188,9 @@ public static partial class L
     public static string WelcomeStart => T("Başla", "Get started");
     public static string WelcomeRow => T("Karşılama", "Welcome screen");
     public static string StaysOpen => T("Paneli açık tut", "Keep the panel open");
+    public static string PanelPinnedHelp => T(
+        "Açık tutuluyor: başka yere tıklayınca kapanmaz. Kapatmak için kısayol ya da üzerindeyken Esc.",
+        "Kept open: a click elsewhere does not close it. Close it with the shortcut, or Escape over it.");
     public static string GoToMatch => T("Eşleşen isteme git", "Go to the matching prompt");
     public static string FollowWork => T("Sayacı kendiliğinden başlat", "Start the timer automatically");
     public static string UsesEditorTerminal => T("Editörün kendi terminalinde aç", "Open in the editor's own terminal");
