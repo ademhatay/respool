@@ -251,6 +251,8 @@ if arguments.contains("--selftest") {
     do {
         forgetListChoices()
         let library = try Library()
+        // The chats really running on this Mac would otherwise start the timer on their own.
+        library.startsTimerAutomatically = false
         library.reloadSync()
         guard let session = library.recent.first, library.projects.count >= 2 else {
             print("FAIL no sessions in index")
@@ -589,25 +591,67 @@ if arguments.contains("--selftest") {
               library.openMethods.contains(.automatic) && library.openMethods.contains(.terminal))
 
         // The timer that follows the work.
-        if let worker = library.recent.first(where: { !library.isInOtherOrganization($0.id) }) {
-            let busy = LiveSession(pid: 1, state: .working, waitingFor: nil, desktopID: nil)
-            let quiet = LiveSession(pid: 1, state: .idle, waitingFor: nil, desktopID: nil)
-            let start = Date()
+        let workers = library.recent.filter { !library.isInOtherOrganization($0.id) }
+        if let worker = workers.first, let other = workers.first(where: { $0.projectKey != worker.projectKey }) {
+            let gap = Double(library.idleGapMinutes) * 60
+            let start = Date().addingTimeInterval(-3 * 3600)
+            func state(_ value: LiveSession.State) -> LiveSession {
+                LiveSession(pid: 1, state: value, waitingFor: nil, desktopID: nil)
+            }
             // Every reload reads the running sessions again, so they are replaced for this part.
-            func read(_ state: LiveSession, after seconds: TimeInterval = 0) {
-                LiveSessions.standIn = [worker.id: state]
-                library.ingestLive([worker.id: state], now: start.addingTimeInterval(seconds))
+            func read(_ sessions: [String: LiveSession.State], at seconds: TimeInterval) {
+                let live = sessions.mapValues(state)
+                LiveSessions.standIn = live
+                library.ingestLive(live, now: start.addingTimeInterval(seconds))
                 settle()
             }
-            read(quiet); read(busy)
+            check("the delays offered are 5, 15 and 20 minutes", Library.idleGapChoices == [5, 15, 20])
+            library.startsTimerAutomatically = false
+            read([:], at: 0); read([worker.id: .working], at: 0)
             check("the timer stays off unless following work was asked for", library.runningTimer == nil)
+
             library.startsTimerAutomatically = true
-            read(quiet); read(busy)
-            check("a session setting to work starts its project's timer", library.isTiming(worker.projectKey))
-            read(quiet, after: 60)
-            check("a short silence leaves the timer running", library.isTiming(worker.projectKey))
-            read(quiet, after: 60 + Double(library.idleGapMinutes) * 60 + 5)
-            check("a silence longer than the idle gap stops it", library.runningTimer == nil)
+            read([worker.id: .working], at: 1)
+            check("a chat already at work starts its project's timer", library.isTiming(worker.projectKey))
+            check("that timer is marked as started by the work", library.runningTimer?.isAutomatic == true)
+            library.reloadSync()
+            check("the mark survives a restart, so the timer still stops on its own", library.runningTimer?.isAutomatic == true)
+            read([worker.id: .waiting], at: 120)
+            check("a chat waiting for an answer counts as work", library.isTiming(worker.projectKey))
+            read([worker.id: .idle], at: 120 + gap - 30)
+            check("a silence shorter than the delay leaves the timer running", library.isTiming(worker.projectKey))
+            read([:], at: 120 + gap + 5)
+            check("a chat that has stopped stops the timer after the delay", library.runningTimer == nil)
+            check("the stretch ends where the work did, not when the quiet was noticed",
+                  library.lastTimeEntries[worker.projectKey].map { abs($0.length - 119) < 1 } == true)
+
+            read([worker.id: .working], at: 2000)
+            check("work starting again starts the timer again", library.isTiming(worker.projectKey))
+            read([worker.id: .working], at: 2050)
+            read([worker.id: .idle, other.id: .working], at: 2100)
+            check("when the work moves to another project, so does the timer", library.isTiming(other.projectKey))
+            check("the first project's stretch ends where its work was last seen",
+                  library.lastTimeEntries[worker.projectKey].map { abs($0.length - 50) < 1 } == true)
+
+            library.stopTimer(); settle()
+            read([other.id: .working], at: 2200)
+            check("a timer stopped by hand is not started again while the work goes on", library.runningTimer == nil)
+            read([:], at: 2300); read([other.id: .working], at: 2400)
+            check("once the chat has gone quiet, work starts it again", library.isTiming(other.projectKey))
+
+            library.startTimer(forProject: worker.projectKey); settle()
+            read([:], at: 2500 + gap * 3)
+            check("a timer started by hand is never stopped on its own",
+                  library.isTiming(worker.projectKey) && library.runningTimer?.isAutomatic == false)
+
+            library.stopTimer(); settle()
+            read([:], at: 3000)
+            let fresh = LiveSession(pid: 1, state: .working, waitingFor: nil, desktopID: nil, cwd: worker.cwd)
+            LiveSessions.standIn = ["00000000-0000-4000-8000-00000000fresh": fresh]
+            library.ingestLive(LiveSessions.standIn!, now: start.addingTimeInterval(3100)); settle()
+            check("a chat too new to be indexed starts the timer of its folder's project", library.isTiming(worker.projectKey))
+
+            library.stopTimer(); settle()
             library.startsTimerAutomatically = false
             LiveSessions.standIn = nil
             library.ingestLive([:]); settle()

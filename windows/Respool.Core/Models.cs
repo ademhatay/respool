@@ -225,7 +225,8 @@ public sealed record TimeReport(IReadOnlyList<ProjectTime> Rows, double Total, d
     public static readonly TimeReport Empty = new(Array.Empty<ProjectTime>(), 0, 0, 0, Array.Empty<DayTime>());
 }
 
-public sealed record RunningTimer(long Id, string ProjectKey, string ProjectName, DateTimeOffset Started);
+/// <summary>The timer that runs now. <paramref name="IsAutomatic"/>: started by the work rather than by hand.</summary>
+public sealed record RunningTimer(long Id, string ProjectKey, string ProjectName, DateTimeOffset Started, bool IsAutomatic = false);
 
 public sealed record TimeEntry(long Id, double Length);
 

@@ -31,7 +31,7 @@ public sealed class Settings
     public int TimePeriod { get; set; }
     public bool TracksTimeAutomatically { get; set; } = true;
     public int IdleGapMinutes { get; set; } = 15;
-    public bool StartsTimerAutomatically { get; set; }
+    public bool StartsTimerAutomatically { get; set; } = true;
     public string OpenMethod { get; set; } = "automatic";
     public bool OpensInTabs { get; set; } = true;
     public bool OpensOtherAccountsInTerminal { get; set; } = true;
@@ -55,7 +55,7 @@ public sealed class Settings
     public Shortcut? NoteShortcut { get; set; } = new(1 | 4, 0x4E, "Alt+Shift+N");
     public Shortcut? SwitcherShortcut { get; set; } = new(1 | 4, 0x4F, "Alt+Shift+O");
 
-    public static readonly int[] IdleGapChoices = [5, 10, 15, 30];
+    public static readonly int[] IdleGapChoices = [5, 15, 20];
 
     [JsonIgnore] public int IdleGap => IdleGapChoices.Contains(IdleGapMinutes) ? IdleGapMinutes : 15;
 

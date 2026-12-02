@@ -52,9 +52,12 @@ public sealed class Library : IDisposable
     public HashSet<string> AttentionSet { get; } = new();
     private readonly Dictionary<string, DateTimeOffset> _workingSince = new();
     private bool _hasLiveBaseline;
-    private string? _followedProject;
-    private DateTimeOffset _lastWork = DateTimeOffset.MinValue;
-    private HashSet<string> _previouslyWorking = new();
+    /// <summary>The last moment the automatic timer's project was seen at work; its stretch ends here.</summary>
+    private DateTimeOffset? _lastWork;
+    /// <summary>An automatic start sent to the database and not yet seen back, so it is not sent twice.</summary>
+    private (string Key, DateTimeOffset Since)? _pendingStart;
+    /// <summary>Projects whose timer was stopped by hand while at work; not started again until they go quiet.</summary>
+    private readonly HashSet<string> _stoppedByHand = new();
 
     public Library(Settings settings, Action<Action> post, string? databasePath = null)
     {
@@ -187,7 +190,8 @@ public sealed class Library : IDisposable
             Settings.Save();
         }
         HasLoaded = true;
-        IngestLive(snapshot.Live);
+        // The timer follows the readings taken every few seconds, not the ones a reload brings.
+        IngestLive(snapshot.Live, followsWork: false);
         Changed?.Invoke();
     }
 
@@ -494,21 +498,45 @@ public sealed class Library : IDisposable
 
     public double TimeFor(string key, TimePeriod period) => Report(period).Rows.FirstOrDefault(row => row.Key == key)?.Total ?? 0;
 
+    /// <summary>Starts the timer by hand. A timer started this way is never stopped on its own.</summary>
     public void StartTimer(string key)
     {
         if (IsTiming(key)) return;
+        _pendingStart = null;
+        _stoppedByHand.Remove(key);
         var now = Now;
         Write(db =>
         {
             CloseTimers(db, now);
-            db.Run("INSERT INTO time_entries(project_key, started, ended, open) VALUES($1, $2, $2, 1)", key, now);
+            db.Run("INSERT INTO time_entries(project_key, started, ended, open, auto) VALUES($1, $2, $2, 1, 0)", key, now);
         });
     }
 
-    public void StopTimer(DateTimeOffset? at = null)
+    /// <summary>Stops the timer by hand. While its project's chats are at work, it is not started again on its own.</summary>
+    public void StopTimer()
     {
         if (Current.RunningTimer is not { } timer) return;
-        var end = Math.Max(Time.Seconds(at ?? DateTimeOffset.Now), Time.Seconds(timer.Started));
+        if (Live.Values.Any(session => session.State != LiveState.Idle && ProjectOf(session) == timer.ProjectKey))
+            _stoppedByHand.Add(timer.ProjectKey);
+        _pendingStart = null;
+        _lastWork = null;
+        EndTimer(DateTimeOffset.Now);
+    }
+
+    /// <summary>The computer is going to sleep. An automatic timer ends where the work last was.</summary>
+    public void PauseForSleep()
+    {
+        if (Current.RunningTimer is not { } timer) return;
+        EndTimer(timer.IsAutomatic ? _lastWork ?? DateTimeOffset.Now : DateTimeOffset.Now);
+        _lastWork = null;
+        _pendingStart = null;
+    }
+
+    /// <summary>Ends the running stretch at a moment, never before it began.</summary>
+    private void EndTimer(DateTimeOffset at)
+    {
+        if (Current.RunningTimer is not { } timer) return;
+        var end = Math.Max(Time.Seconds(at), Time.Seconds(timer.Started));
         Write(db => CloseTimers(db, end));
     }
 
@@ -786,11 +814,14 @@ public sealed class Library : IDisposable
         _post(() => IngestLive(live));
     });
 
-    private void IngestLive(IReadOnlyDictionary<string, LiveSession> current)
+    private void IngestLive(IReadOnlyDictionary<string, LiveSession> current, bool followsWork = true) =>
+        IngestLive(current, DateTimeOffset.Now, followsWork);
+
+    /// <summary>Takes a reading of the running sessions at a moment. Public for the check program.</summary>
+    public void IngestLive(IReadOnlyDictionary<string, LiveSession> current, DateTimeOffset now, bool followsWork = true)
     {
-        var now = DateTimeOffset.Now;
         RememberHosts(current, now);
-        FollowWork(current, now);
+        if (followsWork) FollowWork(current, now);
         var before = Live;
         var changed = before.Count != current.Count || current.Any(pair => !before.TryGetValue(pair.Key, out var old) || old != pair.Value);
         if (!_hasLiveBaseline)
@@ -880,58 +911,77 @@ public sealed class Library : IDisposable
         }
     }
 
-    /// <summary>The timer that starts and stops by itself, following the sessions at work.</summary>
+    /// <summary>The project of a running session: from the index, or for one too new to be in it, from its folder.</summary>
+    private string? ProjectOf(LiveSession session)
+    {
+        if (Session(session.SessionId) is { } known) return known.ProjectKey;
+        if (session.Cwd is not { Length: > 0 } cwd) return null;
+        return Current.Sessions.FirstOrDefault(other => other.Cwd == cwd)?.ProjectKey;
+    }
+
+    /// <summary>
+    /// Runs the timer while a chat is at work, when that is turned on: a chat is at work while it is
+    /// working or waiting for an answer. The timer starts for such a project, moves when the work
+    /// moves, and stops once the project has been quiet for the chosen delay, ending where the work
+    /// last was. A timer started by hand is left alone.
+    /// </summary>
     private void FollowWork(IReadOnlyDictionary<string, LiveSession> current, DateTimeOffset now)
     {
-        string? ProjectOf(string id) => Session(id) is { } session && !Current.Hidden.Contains(session.ProjectKey) ? session.ProjectKey : null;
-        var workingIds = current.Values.Where(session => session.State == LiveState.Working).Select(session => session.SessionId).OrderBy(id => id, StringComparer.Ordinal).ToList();
-        var working = workingIds.Select(ProjectOf).OfType<string>().ToHashSet();
-        // Projects with a Claude Code running at all, working or not.
-        var open = current.Keys.Select(ProjectOf).OfType<string>().ToHashSet();
-        // A chat too new to be in the index could belong to any project, so nothing counts as closed then.
-        var unknown = current.Keys.Any(id => Session(id) is null);
-        var started = workingIds.Where(id => !_previouslyWorking.Contains(id)).Select(ProjectOf).OfType<string>().Distinct().ToList();
-        _previouslyWorking = workingIds.ToHashSet();
+        // The projects at work, the one with the most recent activity first.
+        var active = current.Values
+            .Where(session => session.State != LiveState.Idle)
+            .Select(session => (Key: ProjectOf(session), Last: Session(session.SessionId)?.LastActivity ?? DateTimeOffset.MaxValue))
+            .Where(entry => entry.Key is not null && !Current.Hidden.Contains(entry.Key))
+            .OrderByDescending(entry => entry.Last).ThenBy(entry => entry.Key, StringComparer.Ordinal)
+            .Select(entry => entry.Key!)
+            .Distinct()
+            .ToList();
+        // A project that has gone quiet may be started on its own again.
+        _stoppedByHand.IntersectWith(active);
         if (!Settings.StartsTimerAutomatically) return;
-
-        // A timer running when Respool starts was most likely started by following work
-        // before a restart; it goes on being followed, so it can stop by itself.
-        if (!_followChecked && HasLoaded)
-        {
-            _followChecked = true;
-            if (Current.RunningTimer is { } adopted && _followedProject is null)
-            {
-                _followedProject = adopted.ProjectKey;
-                _lastWork = now;
-            }
-        }
+        var candidates = active.Where(key => !_stoppedByHand.Contains(key)).ToList();
 
         if (Current.RunningTimer is not { } timer)
         {
-            if (started.Count == 0) return;
-            _followedProject = started[0];
-            _lastWork = now;
-            StartTimer(started[0]);
+            if (_pendingStart is { } pending && (now - pending.Since).TotalSeconds < 15) return;
+            _pendingStart = null;
+            if (candidates.Count > 0) StartAutomatically(candidates[0], now, null);
             return;
         }
-        if (working.Contains(timer.ProjectKey)) _lastWork = now;
-        if (_followedProject != timer.ProjectKey) return;
-        if (!working.Contains(timer.ProjectKey) && started.FirstOrDefault(key => key != timer.ProjectKey) is { } other)
+        if (!timer.IsAutomatic) return;
+        if (_pendingStart?.Key == timer.ProjectKey) _pendingStart = null;
+        if (active.Contains(timer.ProjectKey))
         {
-            _followedProject = other;
             _lastWork = now;
-            StartTimer(other);
+            return;
         }
-        else if ((!open.Contains(timer.ProjectKey) && !unknown) || (now - _lastWork).TotalSeconds > Settings.IdleGap * 60.0)
+        // After a restart the last moment of work is not known; the quiet is counted from now.
+        var quietSince = _lastWork ?? now;
+        _lastWork = quietSince;
+        if (candidates.Count > 0)
         {
-            // Every Claude Code of the project closed, or it has been quiet for the idle gap:
-            // the timer ends when the work last did.
-            _followedProject = null;
-            StopTimer(_lastWork);
+            // Another project is at work: the stretch moves there, ending where this one's work did.
+            StartAutomatically(candidates[0], now, quietSince);
+        }
+        else if ((now - quietSince).TotalSeconds > Settings.IdleGap * 60.0)
+        {
+            _lastWork = null;
+            EndTimer(quietSince);
         }
     }
 
-    private bool _followChecked;
+    private void StartAutomatically(string key, DateTimeOffset now, DateTimeOffset? endPrevious)
+    {
+        _pendingStart = (key, now);
+        _lastWork = now;
+        var started = Time.Seconds(now);
+        var ended = endPrevious is { } end ? Math.Max(Time.Seconds(end), Current.RunningTimer is { } running ? Time.Seconds(running.Started) : 0) : started;
+        Write(db =>
+        {
+            CloseTimers(db, ended);
+            db.Run("INSERT INTO time_entries(project_key, started, ended, open, auto) VALUES($1, $2, $2, 1, 1)", key, started);
+        });
+    }
 
     // MARK: Opening
 

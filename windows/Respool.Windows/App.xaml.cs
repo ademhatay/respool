@@ -96,7 +96,7 @@ public partial class App : Application, IAppHost
         live.Start();
         SystemEvents.PowerModeChanged += (_, args) =>
         {
-            if (args.Mode == PowerModes.Suspend) Dispatcher.BeginInvoke(() => Library.StopTimer());
+            if (args.Mode == PowerModes.Suspend) Dispatcher.BeginInvoke(() => Library.PauseForSleep());
         };
 
         Library.Refresh();

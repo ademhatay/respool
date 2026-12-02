@@ -7,7 +7,8 @@ namespace Respool.Core;
 public enum LiveState { Working, Waiting, Idle }
 
 /// <summary>A Claude Code process that is running now.</summary>
-public sealed record LiveSession(string SessionId, int Pid, LiveState State, string? WaitingFor, string? DesktopId, OpenMethod? Host)
+/// <param name="Cwd">The folder the session runs in, which places a session too new to be in the index.</param>
+public sealed record LiveSession(string SessionId, int Pid, LiveState State, string? WaitingFor, string? DesktopId, OpenMethod? Host, string? Cwd = null)
 {
     public bool IsInTerminal => DesktopId is null;
 }
@@ -37,7 +38,7 @@ public static class LiveSessions
                 var state = status switch { "busy" => LiveState.Working, "waiting" => LiveState.Waiting, _ => LiveState.Idle };
                 var desktopId = Text(root, "hostSessionId");
                 live[id.GetString()!] = new LiveSession(id.GetString()!, pid, state, Text(root, "waitingFor"), desktopId,
-                    desktopId is not null ? OpenMethod.Desktop : HostOf(pid));
+                    desktopId is not null ? OpenMethod.Desktop : HostOf(pid), Text(root, "cwd"));
             }
             catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException) { }
         }

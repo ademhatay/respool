@@ -341,7 +341,7 @@ public static class SnapshotBuilder
         var manual = new Dictionary<string, List<Span>>();
         RunningTimer? running = null;
         var lastEntries = new Dictionary<string, TimeEntry>();
-        foreach (var row in db.Query("SELECT id, project_key, started, ended, open FROM time_entries ORDER BY id"))
+        foreach (var row in db.Query("SELECT id, project_key, started, ended, open, auto FROM time_entries ORDER BY id"))
         {
             var key = finalKey(row.GetString(1));
             var started = row.GetDouble(2);
@@ -349,7 +349,7 @@ public static class SnapshotBuilder
             Span span;
             if (row.Flag(4))
             {
-                running = new RunningTimer(row.GetInt64(0), key, nameOf(key), Time.FromSeconds(started));
+                running = new RunningTimer(row.GetInt64(0), key, nameOf(key), Time.FromSeconds(started), row.Flag(5));
                 span = new Span(started, nowSeconds);
             }
             else

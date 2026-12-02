@@ -224,6 +224,9 @@ public static class Schema
     {
         var db = new Database(path);
         db.Exec(Sql);
+        // Whether a running timer was started by the work, so it can still stop by itself after a restart.
+        try { db.Exec("ALTER TABLE time_entries ADD COLUMN auto INTEGER NOT NULL DEFAULT 0"); }
+        catch (Microsoft.Data.Sqlite.SqliteException) { }
         var current = db.Scalar<long>("PRAGMA user_version");
         if (current < Version)
         {

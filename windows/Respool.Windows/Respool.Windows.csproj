@@ -16,7 +16,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AssemblyName>Respool</AssemblyName>
     <RootNamespace>Respool.Windows</RootNamespace>
-    <Version>0.17.1</Version>
+    <Version>0.18.0</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <!-- Runs on a newer .NET too when 8 is not installed. -->
     <RollForward>Major</RollForward>

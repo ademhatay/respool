@@ -242,6 +242,7 @@ extension Schema {
         _ = try? db.exec("ALTER TABLE tasks ADD COLUMN due TEXT")
         _ = try? db.exec("ALTER TABLE tasks ADD COLUMN project_key TEXT")
         _ = try? db.exec("ALTER TABLE tasks ADD COLUMN position REAL")
+        _ = try? db.exec("ALTER TABLE time_entries ADD COLUMN auto INTEGER NOT NULL DEFAULT 0")
         // Version 0.4 filed to-dos under "today" or "this week"; they become dated or undated.
         _ = try? db.run("UPDATE tasks SET due = ? WHERE bucket = 'today' AND due IS NULL", [Format.dayKey(Date())])
         _ = try? db.exec("UPDATE tasks SET bucket = NULL WHERE bucket IS NOT NULL")

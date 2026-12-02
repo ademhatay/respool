@@ -16,6 +16,8 @@ struct LiveSession: Hashable {
     let desktopID: String?
     /// The bundle identifier of the app whose window the session runs in, when it could be told.
     var hostBundleID: String?
+    /// The folder the session runs in. Places a session too new to be in the index.
+    var cwd: String?
 
     var isInTerminal: Bool { desktopID == nil }
 
@@ -57,7 +59,8 @@ enum LiveSessions {
                 state: state,
                 waitingFor: object["waitingFor"] as? String,
                 desktopID: object["hostSessionId"] as? String,
-                hostBundleID: hostApp(of: Int32(pid))?.bundleIdentifier
+                hostBundleID: hostApp(of: Int32(pid))?.bundleIdentifier,
+                cwd: object["cwd"] as? String
             )
         }
         return live

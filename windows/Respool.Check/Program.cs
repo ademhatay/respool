@@ -99,6 +99,50 @@ try
     library.ReloadSync();
     Check("a timer stopped after a moment leaves nothing", !library.IsTiming(newest.ProjectKey) && !library.Current.LastTimeEntries.ContainsKey(newest.ProjectKey));
 
+    // The timer that follows the work, on made-up readings of what runs.
+    var worker = snapshot.Sessions.First(session => !snapshot.Hidden.Contains(session.ProjectKey));
+    var other = snapshot.Sessions.First(session => session.ProjectKey != worker.ProjectKey && !snapshot.Hidden.Contains(session.ProjectKey));
+    var gap = library.Settings.IdleGap * 60.0;
+    var start = DateTimeOffset.Now.AddHours(-3);
+    void Read(Dictionary<string, LiveState> states, double seconds)
+    {
+        var reading = states.ToDictionary(pair => pair.Key, pair => new LiveSession(pair.Key, 1, pair.Value, null, null, null));
+        library.IngestLive(reading, start.AddSeconds(seconds));
+        library.ReloadSync();
+    }
+    double? Stretch(string key) => library.Current.LastTimeEntries.GetValueOrDefault(key)?.Length;
+    Check("the delays offered are 5, 15 and 20 minutes", Settings.IdleGapChoices.SequenceEqual([5, 15, 20]));
+    Check("the automatic timer is on unless turned off", library.Settings.StartsTimerAutomatically);
+    Read(new(), 0);
+    Read(new() { [worker.Id] = LiveState.Working }, 1);
+    Check("a chat at work starts its project's timer", library.IsTiming(worker.ProjectKey) && library.Current.RunningTimer!.IsAutomatic);
+    Read(new() { [worker.Id] = LiveState.Waiting }, 120);
+    Check("a chat waiting for an answer counts as work", library.IsTiming(worker.ProjectKey));
+    Read(new() { [worker.Id] = LiveState.Idle }, 120 + gap - 30);
+    Check("a silence shorter than the delay leaves the timer running", library.IsTiming(worker.ProjectKey));
+    Read(new(), 120 + gap + 5);
+    Check("a chat that has stopped stops the timer after the delay, at the last work",
+        library.Current.RunningTimer is null && Stretch(worker.ProjectKey) is { } first && Math.Abs(first - 119) < 1);
+    Read(new() { [worker.Id] = LiveState.Working }, 2000);
+    Read(new() { [worker.Id] = LiveState.Working }, 2050);
+    Read(new() { [worker.Id] = LiveState.Idle, [other.Id] = LiveState.Working }, 2100);
+    Check("when the work moves to another project, so does the timer",
+        library.IsTiming(other.ProjectKey) && Stretch(worker.ProjectKey) is { } moved && Math.Abs(moved - 50) < 1);
+    library.StopTimer();
+    library.ReloadSync();
+    Read(new() { [other.Id] = LiveState.Working }, 2200);
+    Check("a timer stopped by hand is not started again while the work goes on", library.Current.RunningTimer is null);
+    Read(new(), 2300);
+    Read(new() { [other.Id] = LiveState.Working }, 2400);
+    Check("once the chat has gone quiet, work starts it again", library.IsTiming(other.ProjectKey));
+    library.StartTimer(worker.ProjectKey);
+    library.ReloadSync();
+    Read(new(), 2500 + gap * 3);
+    Check("a timer started by hand is never stopped on its own",
+        library.IsTiming(worker.ProjectKey) && library.Current.RunningTimer?.IsAutomatic == false);
+    library.StopTimer();
+    library.ReloadSync();
+
     var live = LiveSessions.Load();
     Console.WriteLine($"     {live.Count} Claude Code processes running");
     var desktop = DesktopSessions.Load();

@@ -682,6 +682,8 @@ struct RunningTimer: Hashable {
     let projectKey: String
     var projectName: String
     let started: Date
+    /// Started by the work itself rather than by hand. Kept in the database, so it survives a restart.
+    var isAutomatic = false
 }
 
 /// A stretch the timer measured and has finished with.

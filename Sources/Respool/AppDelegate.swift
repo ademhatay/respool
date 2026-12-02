@@ -158,7 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A sleeping Mac is not being worked on.
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
-        ) { [weak library] _ in library?.stopTimer() }
+        ) { [weak library] _ in library?.pauseForSleep() }
         library.startMonitoring()
 
         let onboarding = OnboardingController(library: library)

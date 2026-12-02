@@ -161,7 +161,7 @@ public static partial class L
     public static string TotalTime => T("Toplam", "Total");
     public static string ShowTime => T("Süre bölümünü göster", "Show the time section");
     public static string AutomaticTime => T("Süreyi otomatik hesapla", "Work out time automatically");
-    public static string IdleGap => T("Ara eşiği", "Idle gap");
+    public static string IdleGap => T("Durma gecikmesi", "Stop after");
     public static string OpenAutomatic => T("Otomatik", "Automatic");
     public static string OpenWith => T("Şununla aç", "Open with");
     public static string OpenMethodMenu => T("Açma yöntemi", "Opens in");

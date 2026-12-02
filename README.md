@@ -65,10 +65,13 @@ what order, and whether rows are compact.
   each day. Time comes from two sources, and a minute found in both is counted once:
   a timer you start and stop on a project (it shows in the menu bar while it runs, and stops
   when the Mac sleeps), and automatic time worked out from when prompts were typed and
-  answered. The timer can also start by itself (off unless you turn it on in Settings): it
-  starts for a project when one of its sessions sets to work, moves when another project's
-  does, and stops once the project has been quiet for the idle gap. Moments closer together than the idle gap (15 minutes unless you change it) count
-  as one stretch of work. Automatic time measures time with Claude Code, not time spent in
+  answered. The timer also runs by itself while a chat is at work (on unless you turn it off
+  in Settings): it starts for a project when one of its chats is working or waiting for an
+  answer, moves when the work moves to another project, and stops once the project has been
+  quiet for the delay you choose (5, 15 or 20 minutes). The stretch then ends where the work
+  last was, so the wait is not counted. A timer stopped by hand is not started again until its
+  chats have gone quiet, and a timer started by hand is never stopped on its own. Moments of
+  automatic time closer together than the same delay count as one stretch of work. Automatic time measures time with Claude Code, not time spent in
   meetings or editing by hand; it can be turned off in Settings. On the charts the timer's part
   is drawn solid and the automatic part lighter.
 - **Notes.** Jot a line down from anywhere with the quick-note shortcut; turn it into a task later.

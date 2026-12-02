@@ -421,7 +421,7 @@ enum L10n {
     static var totalTime: String { tr("Toplam", "Total") }
     static var showTime: String { tr("Süre bölümünü göster", "Show the time section") }
     static var automaticTime: String { tr("Süreyi otomatik hesapla", "Work out time automatically") }
-    static var idleGap: String { tr("Ara eşiği", "Idle gap") }
+    static var idleGap: String { tr("Durma gecikmesi", "Stop after") }
     static func deleteLastEntry(_ length: String) -> String {
         tr("Son sayaç kaydını sil · \(length)", "Delete the last timer entry · \(length)")
     }
