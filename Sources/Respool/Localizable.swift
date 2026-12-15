@@ -487,6 +487,17 @@ enum L10n {
         tr("Erişilebilirlik izni gerekiyor", "Needs the Accessibility permission")
     }
     static var allow: String { tr("İzin ver", "Allow") }
+    static var deny: String { tr("Reddet", "Deny") }
+    static var review: String { tr("Göster", "Review") }
+    static func wantsToUse(_ tool: String) -> String { tr("\(tool) için izin istiyor", "Asks to use \(tool)") }
+    static var answerPermissions: String { tr("İzinleri Respool'dan yanıtla", "Answer permissions from Respool") }
+    static var answerPermissionsHelp: String {
+        tr("Claude Code'un ayar dosyasına (~/.claude/settings.json) bir kanca ekler; kapatınca kaldırır.",
+           "Adds a hook to Claude Code's settings (~/.claude/settings.json), and removes it when turned off.")
+    }
+    static var permissionGone: String { tr("Bu soru zaten yanıtlanmış", "That was already answered") }
+    static var settingsUnreadable: String { tr("Claude Code ayar dosyası okunamadı, değiştirilmedi", "Claude Code's settings could not be read; nothing was changed") }
+    static var settingsUnwritable: String { tr("Claude Code ayar dosyası yazılamadı", "Claude Code's settings could not be written") }
     static var restoreTitle: String { tr("Asıl adına döndür", "Restore its own title") }
     static var sectionsTitle: String { tr("Bölümler", "Sections") }
     static var resetOrder: String { tr("Sıfırla", "Reset") }

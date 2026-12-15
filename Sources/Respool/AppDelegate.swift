@@ -86,19 +86,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.library = library
         self.controller = controller
 
-        let notifier = Notifier { [weak library] sessionID in
+        let notifier = Notifier(onOpen: { [weak library] sessionID in
             guard let library, let session = library.session(withID: sessionID) else { return }
             library.open(session)
+        }, onPermission: { [weak controller, weak library] id, answer in
+            if let answer { library?.answer(id, answer) } else { controller?.show() }
+        })
+        library.onPermission = { [weak notifier, weak library] request, session, live in
+            guard library?.notificationsEnabled == true, live.map(Self.isInFront) != true else { return }
+            notifier?.post(request, title: session?.title ?? URL(fileURLWithPath: request.cwd).lastPathComponent)
         }
+        library.onPermissionGone = { [weak notifier] in notifier?.clear(permission: $0) }
+        library.startPermissions()
         library.onAttention = { [weak notifier] id, session, live in
-            // No banner while the app that hosts the session is in front; it shows the change itself.
             // The session still counts toward the menu bar number.
-            let front = NSWorkspace.shared.frontmostApplication
-            if live.isInTerminal {
-                if LiveSessions.hostApp(of: live.pid)?.processIdentifier == front?.processIdentifier { return }
-            } else if front?.bundleIdentifier == "com.anthropic.claudefordesktop" {
-                return
-            }
+            if Self.isInFront(live) { return }
             let body: String
             if live.state == .waiting {
                 body = live.waitingFor.map(L10n.waitingFor) ?? L10n.waiting
@@ -176,6 +178,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             controller.show()
         }
+    }
+
+    /// Whether the app that hosts the session is in front. It shows any change itself, so no
+    /// banner is needed.
+    private static func isInFront(_ live: LiveSession) -> Bool {
+        let front = NSWorkspace.shared.frontmostApplication
+        guard live.isInTerminal else { return front?.bundleIdentifier == "com.anthropic.claudefordesktop" }
+        return LiveSessions.hostApp(of: live.pid).map { $0.processIdentifier == front?.processIdentifier } ?? false
     }
 
     private static func otherOrganizationNotice(for session: SessionRecord) -> String {

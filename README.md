@@ -33,6 +33,8 @@ Not affiliated with Anthropic. English and Turkish.
 - **To-dos and notes** on a calendar, linked to chats or projects.
 - **Pins, tags, local names** for chats, without touching transcripts.
 - **Live status and notifications** when a chat finishes or waits for you.
+- **Answer permissions** from the notification or the panel, without going back to the terminal.
+  Off until you turn it on in Settings; allows once, never for good.
 - **Deletion warning** before Claude Code removes old transcripts, with one-click backup.
 - **Detail card** on hover: context, tokens, activity.
 
@@ -64,8 +66,9 @@ resized, and pinned open (the pin in the search bar).
 
 ## Privacy
 
-Respool only reads Claude Code's files (`~/.claude`) and never changes them. Nothing leaves your
-Mac except an optional update check against GitHub. Its own data is in
+Respool only reads Claude Code's files (`~/.claude`), with one exception you turn on yourself:
+answering permissions adds a hook to `~/.claude/settings.json`, and turning it off removes it.
+Nothing leaves your Mac except an optional update check against GitHub. Its own data is in
 `~/Library/Application Support/Respool`.
 
 ## Development

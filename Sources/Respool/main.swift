@@ -2,6 +2,22 @@ import AppKit
 
 let arguments = CommandLine.arguments
 
+// Run by Claude Code when it asks for permission, so before anything that takes time.
+if arguments.contains("--permission-hook") { PermissionHook.run() }
+
+if let index = arguments.firstIndex(of: "--permission-answer"), index + 1 < arguments.count,
+   let answer = PermissionAnswer(rawValue: arguments[index + 1]), ProcessInfo.processInfo.environment["RESPOOL_SOCKET"] != nil {
+    // Developer mode: answer the first question that comes to a socket of its own, and exit.
+    let server = PermissionServer()
+    server.onRequest = { request in
+        print("\(request.tool): \(request.detail)")
+        server.answer(request.id, answer)
+        exit(0)
+    }
+    guard server.start() else { exit(1) }
+    RunLoop.main.run()
+}
+
 // Developer modes can ask for a language, whatever the system speaks: `--lang en` or `--lang tr`.
 if let index = arguments.firstIndex(of: "--lang"), index + 1 < arguments.count {
     L10n.override = arguments[index + 1].hasPrefix("tr") ? .turkish : .english
@@ -177,6 +193,15 @@ if let output = value(after: "--snapshot") {
         }
         if let name = value(after: "--tab"), let chosen = PanelTab(rawValue: name) { library.tab = chosen }
         if arguments.contains("--dayend") { library.dayEndHour = 0 }
+        if arguments.contains("--permission"), let session = library.recent.first {
+            // A made-up question, so the card can be drawn.
+            Snapshot.showsHover = true
+            let input: [String: Any] = [
+                "session_id": session.id, "tool_name": "Bash", "cwd": session.cwd,
+                "tool_input": ["command": "npm run build && git push origin feature/checkout"],
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: input), let request = PermissionRequest(input: data) { library.receive(request) }
+        }
         if let name = value(after: "--page"), let project = library.allProjects.first(where: { $0.name == name }) {
             library.showPage(of: project)
         }
@@ -666,6 +691,118 @@ if arguments.contains("--selftest") {
             LiveSessions.standIn = nil
             library.ingestLive([:]); settle()
             try index.exec("DELETE FROM time_entries; DELETE FROM session_hosts"); library.reloadSync()
+        }
+
+        // Permission questions: what is shown, the hook in Claude Code's settings, and the answer.
+        func question(_ tool: String, _ input: [String: Any], session: String = "s") -> Data {
+            (try? JSONSerialization.data(withJSONObject: ["session_id": session, "tool_name": tool, "cwd": "/tmp", "tool_input": input])) ?? Data()
+        }
+        let short = PermissionRequest(input: question("Bash", ["command": "ls -la", "description": "List files"]))
+        check("a short command may be allowed from the notification", short?.detail == "ls -la" && short?.fitsNotification == true)
+        let long = "echo " + String(repeating: "a", count: 300) + "; rm -rf ~"
+        let whole = PermissionRequest(input: question("Bash", ["command": long]))
+        check("a long one is kept whole and must be reviewed", whole?.detail == long && whole?.fitsNotification == false)
+        check("so must one of several lines", PermissionRequest(input: question("Bash", ["command": "ls\nrm x"]))?.fitsNotification == false)
+        check("hidden characters are spelled out", PermissionRequest.visible("a\u{202E}b\u{200B}\r") == "a⟨U+202E⟩b⟨U+200B⟩⟨U+D⟩")
+        check("unknown input beside a command is shown",
+              PermissionRequest(input: question("Bash", ["command": "ls", "run_in_background": true]))?.detail.contains("run_in_background") == true)
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("respool-hook-\(getpid())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let settingsFile = folder.appendingPathComponent("settings.json")
+        func parsed(_ text: String) -> NSDictionary? { (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? NSDictionary }
+        let mine = #"{"theme":"dark","n":1.50,"s":"a \"q\" \\ ü\/{[,]}","e":[],"o":{},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}],"PermissionRequest":[{"matcher":"Bash","hooks":[{"type":"command","command":"/other"}]}]}}"#
+        var samples = [mine, "{}", #"{"hooks":{}}"#]
+        // The user's own file too, as a copy; only whether it survives is printed.
+        if let real = try? String(contentsOf: HookInstaller.settings, encoding: .utf8), OrderedJSON(real) != nil { samples.append(real) }
+        var kept = true, added = true, off = true
+        for sample in samples {
+            try sample.write(to: settingsFile, atomically: true, encoding: .utf8)
+            try HookInstaller.remove(from: settingsFile)
+            let start = try String(contentsOf: settingsFile, encoding: .utf8)
+            try HookInstaller.install(binary: "/Applications/Respool.app/Contents/MacOS/Respool", in: settingsFile)
+            try HookInstaller.install(binary: "/Applications/Respool.app/Contents/MacOS/Respool", in: settingsFile)
+            let with = try String(contentsOf: settingsFile, encoding: .utf8)
+            added = added && HookInstaller.isInstalled(in: settingsFile) && with.components(separatedBy: HookInstaller.mark).count == 2
+            try HookInstaller.remove(from: settingsFile)
+            kept = try kept && String(contentsOf: settingsFile, encoding: .utf8) == start && parsed(start) != nil
+            off = off && !HookInstaller.isInstalled(in: settingsFile)
+        }
+        check("the hook goes in once, however often it is turned on", added)
+        check("turning it off leaves the settings as they were", kept && off)
+        try mine.write(to: settingsFile, atomically: true, encoding: .utf8)
+        try HookInstaller.install(binary: "/x/Respool", in: settingsFile)
+        let after = try String(contentsOf: settingsFile, encoding: .utf8)
+        check("other hooks and values keep their spelling", after.contains("/other") && after.contains("1.50") && after.contains(#""a \"q\" \\ ü\/{[,]}""#))
+        for broken in ["{ // note\n}", "[]", #"{"hooks":[]}"#, #"{"hooks":{"PermissionRequest":{}}}"#] {
+            try broken.write(to: settingsFile, atomically: true, encoding: .utf8)
+            let refused = (try? HookInstaller.install(binary: "/x/Respool", in: settingsFile)) == nil
+            let untouched = try String(contentsOf: settingsFile, encoding: .utf8) == broken
+            check("settings it does not understand are left alone", refused && untouched)
+        }
+
+        let socketPath = "/tmp/respool-test-\(getpid()).sock"
+        let server = PermissionServer(path: socketPath)
+        var asked: [PermissionRequest] = [], gone: [UUID] = []
+        server.onRequest = { asked.append($0) }
+        server.onGone = { gone.append($0) }
+        check("the app listens for questions", server.start())
+        check("only this user can reach it",
+              (try FileManager.default.attributesOfItem(atPath: socketPath)[.posixPermissions] as? Int) == 0o600)
+        func ask(_ command: String, entry: String = "cli", tool: String = "Bash") throws -> (process: Process, output: Pipe) {
+            let process = Process(), input = Pipe(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]).absoluteURL
+            process.arguments = ["--permission-hook"]
+            process.environment = ["RESPOOL_SOCKET": socketPath, "CLAUDE_CODE_ENTRYPOINT": entry, "HOME": NSHomeDirectory()]
+            process.standardInput = input
+            process.standardOutput = output
+            try process.run()
+            input.fileHandleForWriting.write(question(tool, ["command": command]))
+            try input.fileHandleForWriting.close()
+            return (process, output)
+        }
+        func said(_ run: (process: Process, output: Pipe)) -> String {
+            // The server closes its end on the main thread, which reading would hold up.
+            settle()
+            return String(decoding: run.output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        for answer in [PermissionAnswer.allow, .deny] {
+            let run = try ask("touch \(answer.rawValue)")
+            settle(); settle()
+            check("the question arrives", asked.last?.detail == "touch \(answer.rawValue)")
+            if let id = asked.last?.id { server.answer(id, answer) }
+            check("the hook passes on \(answer.rawValue)", said(run).contains("\"behavior\":\"\(answer.rawValue)\""))
+        }
+        let held = try ask("held")
+        settle(); settle()
+        held.process.terminate(); settle()
+        check("a question goes away with its hook", asked.last.map { gone.contains($0.id) } == true)
+        let count = asked.count
+        check("a run with nobody at it is not held", try said(ask("x", entry: "sdk-cli")).isEmpty && asked.count == count)
+        check("nor is a question that needs more than yes or no", try said(ask("x", tool: "AskUserQuestion")).isEmpty && asked.count == count)
+        let left = try ask("left")
+        settle(); settle()
+        server.stop()
+        check("when the app stops, the question is left to Claude Code", said(left).isEmpty)
+        check("without the app the hook says nothing", try said(ask("x")).isEmpty)
+        try? FileManager.default.removeItem(at: folder)
+
+        // A question answered in the terminal leaves the panel once its session stops waiting.
+        if let probe = library.recent.first {
+            func waits(_ state: LiveSession.State) -> [String: LiveSession] {
+                [probe.id: LiveSession(pid: 1, state: state, waitingFor: nil, desktopID: nil)]
+            }
+            var posted = 0
+            library.onAttention = { _, _, live in if live.state == .waiting { posted += 1 } }
+            library.ingestLive([:], followsWork: false)
+            if let request = PermissionRequest(input: question("Bash", ["command": "ls"], session: probe.id)) { library.receive(request) }
+            library.ingestLive(waits(.waiting), followsWork: false)
+            check("a waiting session keeps its question", library.permissionRequests.count == 1)
+            check("and is not announced twice", posted == 0)
+            library.ingestLive(waits(.working), followsWork: false)
+            check("one answered in the terminal leaves the panel", library.permissionRequests.isEmpty)
+            library.ingestLive([:], followsWork: false)
+            library.onAttention = nil
         }
 
         // The outline opens on the prompt a search matched.

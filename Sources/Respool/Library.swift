@@ -308,6 +308,16 @@ final class Library: ObservableObject {
     var onStartSession: ((String, String, OpenMethod) -> Void)?
     /// Called when a session starts waiting or finishes its work.
     var onAttention: ((String, SessionRecord?, LiveSession) -> Void)?
+    /// What Claude Code is asking to do, the oldest first. Answered from a notification or the panel.
+    @Published private(set) var permissionRequests: [PermissionRequest] = []
+    /// Whether Respool's hook is in Claude Code's settings.
+    @Published private(set) var answersPermissions = false
+    var onPermission: ((PermissionRequest, SessionRecord?, LiveSession?) -> Void)?
+    /// Called when a question is answered or let go, here or in the terminal.
+    var onPermissionGone: ((UUID) -> Void)?
+    private let permissionServer = PermissionServer()
+    /// The questions whose session was seen waiting. Once it no longer is, they were answered there.
+    private var seenWaiting: Set<UUID> = []
     /// How long a session must have worked before its finishing is worth announcing.
     var finishThreshold: TimeInterval = 8
     private var workingSince: [String: Date] = [:]
@@ -1449,6 +1459,7 @@ final class Library: ObservableObject {
         defer { if live != current { live = current } }
         rememberHosts(of: current, now: now)
         if followsWork { followWork(in: current, now: now) }
+        settlePermissions(in: current, now: now)
         guard hasSeenLive else {
             // The first reading is the baseline; nothing in it is news.
             hasSeenLive = true
@@ -1556,8 +1567,74 @@ final class Library: ObservableObject {
             .sorted { ($0.lastActivity ?? .distantPast, $0.id) > ($1.lastActivity ?? .distantPast, $1.id) }
     }
 
+    // MARK: - Permissions
+
+    /// Starts listening for questions if the hook is in place. Called once when the app starts.
+    func startPermissions() {
+        permissionServer.onRequest = { [weak self] in self?.receive($0) }
+        permissionServer.onGone = { [weak self] in self?.drop($0) }
+        answersPermissions = HookInstaller.isInstalled()
+        if answersPermissions { permissionServer.start() }
+    }
+
+    /// Puts the hook into Claude Code's settings, or takes it out.
+    func setAnswersPermissions(_ on: Bool) {
+        do {
+            if on {
+                guard let binary = Bundle.main.executablePath, permissionServer.start() else {
+                    throw HookInstaller.Failure.unwritable
+                }
+                try HookInstaller.install(binary: binary)
+            } else {
+                try HookInstaller.remove()
+                permissionServer.stop()
+            }
+        } catch HookInstaller.Failure.unreadable {
+            show(notice: L10n.settingsUnreadable)
+        } catch {
+            show(notice: L10n.settingsUnwritable)
+        }
+        answersPermissions = HookInstaller.isInstalled()
+        if !answersPermissions { permissionServer.stop() }
+    }
+
+    func receive(_ request: PermissionRequest) {
+        permissionRequests.append(request)
+        onPermission?(request, allSessions[request.sessionID], live[request.sessionID])
+    }
+
+    private func drop(_ id: UUID) {
+        permissionRequests.removeAll { $0.id == id }
+        seenWaiting.remove(id)
+        onPermissionGone?(id)
+    }
+
+    func answer(_ id: UUID, _ answer: PermissionAnswer) {
+        guard permissionRequests.contains(where: { $0.id == id }) else { return }
+        if !permissionServer.answer(id, answer) { show(notice: L10n.permissionGone) }
+    }
+
+    /// Lets go of the questions that were answered in the terminal. Claude Code does not tell the
+    /// hook, but the session stops waiting.
+    private func settlePermissions(in current: [String: LiveSession], now: Date) {
+        for request in permissionRequests {
+            let state = current[request.sessionID]?.state
+            if state == .waiting {
+                seenWaiting.insert(request.id)
+            } else if seenWaiting.contains(request.id)
+                        // Never seen waiting: given a moment to show it, and longer while it works,
+                        // which may be a task in the background that cannot ask.
+                        || now.timeIntervalSince(request.arrived) > (state == .working ? 60 : 10) {
+                permissionServer.release(request.id)
+                if permissionRequests.contains(request) { drop(request.id) }
+            }
+        }
+    }
+
     private func announce(_ id: String, _ session: LiveSession) {
         guard notificationsEnabled else { return }
+        // Its question has a notification of its own, with the buttons to answer it.
+        if session.state == .waiting, permissionRequests.contains(where: { $0.sessionID == id }) { return }
         onAttention?(id, allSessions[id], session)
     }
 

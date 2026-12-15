@@ -37,6 +37,8 @@ struct PanelView: View {
                 if library.query.isEmpty {
                     TabBar(library: library)
                 }
+                // Someone is waiting on these, so they show on every tab, above all else.
+                ForEach(library.permissionRequests.prefix(3)) { PermissionCard(library: library, request: $0) }
                 filterBar
                 if !library.unbackedExpiringSessions.isEmpty {
                     ExpiryBanner(library: library)
@@ -2800,11 +2802,23 @@ struct SettingsView: View {
                         }
                     }
                     SettingsGroup {
-                        SettingsRow(title: L10n.notifications) {
-                            Toggle("", isOn: $library.notificationsEnabled)
+                        VStack(spacing: 0) {
+                            SettingsRow(title: L10n.notifications) {
+                                Toggle("", isOn: $library.notificationsEnabled)
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
+                            }
+                            SettingsRow(title: L10n.answerPermissions) {
+                                Toggle("", isOn: Binding(
+                                    get: { library.answersPermissions },
+                                    set: { library.setAnswersPermissions($0) }
+                                ))
                                 .labelsHidden()
                                 .toggleStyle(.switch)
                                 .controlSize(.small)
+                            }
+                            .help(L10n.answerPermissionsHelp)
                         }
                     }
                     SectionsEditor(library: library)
@@ -3302,6 +3316,64 @@ struct ProjectPage: View {
 
     private func firstLine(_ text: String?) -> String? {
         text?.split(whereSeparator: \.isNewline).first.map { String($0) }
+    }
+}
+
+/// What Claude Code asks to do, whole, with the buttons to answer it once.
+struct PermissionCard: View {
+    @ObservedObject var library: Library
+    let request: PermissionRequest
+
+    /// A card that has just pushed the list down must not take the click meant for what was there.
+    @State private var settled = Snapshot.showsHover
+    @State private var height: CGFloat = 0
+
+    var body: some View {
+        let session = library.session(withID: request.sessionID)
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                if let session { library.open(session) }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(session?.title ?? URL(fileURLWithPath: request.cwd).lastPathComponent)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    Text([session?.placeLabel, L10n.wantsToUse(request.tool)].compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            ScrollView {
+                Text(request.detail)
+                    .font(.system(size: 11, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(HeightReader { height = $0 })
+            }
+            .frame(height: min(max(height, 28), 160))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.06)))
+            HStack(spacing: 8) {
+                Spacer()
+                Button(L10n.deny) { library.answer(request.id, .deny) }
+                Button(L10n.allow) { library.answer(request.id, .allow) }
+                    .buttonStyle(.borderedProminent)
+            }
+            .controlSize(.small)
+            .disabled(!settled)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.orange.opacity(0.12)))
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .task {
+            try? await Task.sleep(for: .milliseconds(600))
+            settled = true
+        }
     }
 }
 
