@@ -28,8 +28,8 @@ Not affiliated with Anthropic. English and Turkish.
   remembered per chat and settable per project.
 - **Projects** grouped by git remote, with a page each: time, tasks, chats, folders.
 - **Time tracking.** Every project with a chat at work is timed on its own and stops after a
-  quiet delay of 5, 15 or 20 minutes. A manual timer too. Day, week and month charts, and an
-  evening summary you can copy.
+  quiet delay of 5, 15 or 20 minutes. A manual timer too. Day, week and month charts, any past
+  day hour by hour with the chats behind it, and an evening summary you can copy.
 - **To-dos and notes** on a calendar, linked to chats or projects.
 - **Pins, tags, local names** for chats, without touching transcripts.
 - **Live status and notifications** when a chat finishes or waits for you.

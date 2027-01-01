@@ -1621,12 +1621,23 @@ struct TimeSection: View {
     var body: some View {
         if library.showsTime {
             let report = library.timeReport
+            let singleDay = library.showsSingleDay
             CollapsibleHeader(library: library, title: L10n.timeTitle, section: PanelSection.time) {
-                periodButton(total: report.total)
+                HStack(spacing: 2) {
+                    if singleDay { dayStep("chevron.left", L10n.previousDay, by: -1) }
+                    periodButton(total: report.total)
+                    if singleDay {
+                        dayStep("chevron.right", L10n.nextDay, by: 1)
+                            .disabled((library.timeDay ?? library.today) >= library.today)
+                    }
+                }
             }
             if !library.isCollapsed(PanelSection.time) {
-                if report.rows.isEmpty {
-                    Text(L10n.noTimeYet)
+                if library.timeDay != nil, library.dayReport == nil {
+                    // The day is still being added up.
+                    Color.clear.frame(height: 28)
+                } else if report.rows.isEmpty {
+                    Text(singleDay ? L10n.noTimeOnDay : L10n.noTimeYet)
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
@@ -1634,10 +1645,10 @@ struct TimeSection: View {
                 } else {
                     let axis = DayAxis(report: report)
                     Group {
-                        if library.timePeriod == .today {
+                        if singleDay {
                             DayTimeline(rows: report.rows, axis: axis)
                         } else {
-                            DayColumns(report: report, compact: library.timePeriod == .month)
+                            DayColumns(report: report, compact: library.timePeriod == .month) { library.showTime(ofDay: $0) }
                         }
                     }
                     .padding(.horizontal, 8)
@@ -1648,7 +1659,7 @@ struct TimeSection: View {
                     ForEach(rows) { row in
                         TimeRow(
                             library: library, row: row, peak: peak,
-                            axis: library.timePeriod == .today ? axis : nil
+                            axis: singleDay ? axis : nil
                         )
                         .id(RowID.time(row.key))
                     }
@@ -1671,13 +1682,23 @@ struct TimeSection: View {
         }
     }
 
-    /// Names the period and its total; a click moves on to the next period.
+    private func dayStep(_ symbol: String, _ help: String, by step: Int) -> some View {
+        IconButton(symbol: symbol, help: help, style: RowStyle(selected: false)) { library.shiftTimeDay(by: step) }
+            .padding(.top, 14)
+    }
+
+    /// Names the period and its total; a click moves on to the next period, or back to the
+    /// period from a day looked at closely.
     private func periodButton(total: TimeInterval) -> some View {
         Button {
-            library.timePeriod = library.timePeriod.next
+            if library.timeDay == nil {
+                library.timePeriod = library.timePeriod.next
+            } else {
+                library.showTime(ofDay: nil)
+            }
         } label: {
             HStack(spacing: 5) {
-                Text(library.timePeriod.title)
+                Text(library.timeDay.map(library.dayLabel) ?? library.timePeriod.title)
                     .foregroundStyle(.secondary)
                 if total >= 60 {
                     Text(Format.worked(total))
@@ -1692,22 +1713,24 @@ struct TimeSection: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(L10n.changePeriod)
+        .help(library.timeDay == nil ? L10n.changePeriod : L10n.backTo(library.timePeriod.title))
         .padding(.top, 14)
     }
 }
 
-/// The hours a day's timeline runs across: from the hour work began to the hour it is now,
-/// and never less than four hours, so a short morning is not stretched across the panel.
+/// The hours a day's timeline runs across: from the hour work began to the hour it is now, or
+/// the hour it ended on a day gone by, and never less than four hours, so a short morning is not stretched across the panel.
 struct DayAxis: Hashable {
     var start: Double
     var end: Double
 
     init(report: TimeReport) {
         let hour = 3600.0
-        let first = report.rows.flatMap { $0.timed + $0.guessed }.map(\.start).min() ?? report.end
+        let spans = report.rows.flatMap { $0.timed + $0.guessed }
+        let first = spans.map(\.start).min() ?? report.end
+        let last = report.isPast ? spans.map(\.end).max() ?? report.end : report.end
         var head = report.start + ((first - report.start) / hour).rounded(.down) * hour
-        let tail = report.start + ((report.end - report.start) / hour).rounded(.up) * hour
+        let tail = report.start + ((last - report.start) / hour).rounded(.up) * hour
         if tail - head < 4 * hour { head = max(report.start, tail - 4 * hour) }
         start = head
         end = max(tail, head + hour)
@@ -1849,6 +1872,8 @@ struct DayTimeline: View {
 struct DayColumns: View {
     let report: TimeReport
     let compact: Bool
+    /// Opens a day by its key.
+    let open: (String) -> Void
 
     private static let height: CGFloat = 46
 
@@ -1859,7 +1884,11 @@ struct DayColumns: View {
         VStack(spacing: 4) {
             HStack(alignment: .bottom, spacing: compact ? 2 : 6) {
                 ForEach(report.days) { day in
-                    column(day, peak: peak, order: order, colors: colors)
+                    Button { open(day.day) } label: {
+                        column(day, peak: peak, order: order, colors: colors)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(day.total < 60)
                 }
             }
             .frame(height: Self.height, alignment: .bottom)
@@ -1920,12 +1949,30 @@ struct TimeRow: View {
     let axis: DayAxis?
 
     @State private var hovering = Snapshot.showsHover
+    @State private var expanded = Snapshot.showsStretches
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            summary
+            if expanded, axis != nil {
+                ForEach(row.stretches, id: \.self) { StretchRow(stretch: $0) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var summary: some View {
         let running = library.isTiming(row.key)
         let color = TimePalette.color(row.color)
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
+                if axis != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .frame(width: 10)
+                }
                 Circle()
                     .fill(color)
                     .frame(width: 7, height: 7)
@@ -1960,6 +2007,13 @@ struct TimeRow: View {
             RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(hovering ? 0.07 : 0))
         )
         .contentShape(Rectangle())
+        .onTapGesture {
+            guard axis != nil else { return }
+            withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() }
+        }
+        .accessibilityAction(named: expanded ? L10n.hideStretches : L10n.showStretches) {
+            if axis != nil { expanded.toggle() }
+        }
         .onHover { hovering = $0 }
         .help(L10n.timeBreakdown(timer: Format.worked(row.manual), automatic: Format.worked(row.automatic)))
         .contextMenu {
@@ -1985,6 +2039,41 @@ struct TimeRow: View {
         }
         .frame(height: 4)
     }
+}
+
+/// One stretch of a project's day: from when to when, in which chats, and how long.
+struct StretchRow: View {
+    let stretch: WorkStretch
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(clock(stretch.span.start) + "–" + clock(stretch.span.end))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            if let chat = stretch.chats.first {
+                Text(chat)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if stretch.chats.count > 1 {
+                    Text("+\(stretch.chats.count - 1)")
+                        .foregroundStyle(.tertiary)
+                        .fixedSize()
+                }
+            }
+            Spacer(minLength: 4)
+            Text(Format.worked(stretch.span.end - stretch.span.start))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+        }
+        .font(.system(size: 11))
+        .monospacedDigit()
+        .padding(.leading, 25)
+        .padding(.trailing, 8)
+        .padding(.vertical, 3)
+        .help(stretch.chats.joined(separator: "\n"))
+    }
+
+    private func clock(_ stamp: Double) -> String { Format.time(Date(timeIntervalSince1970: stamp)) }
 }
 
 /// The running timer, kept in view above the footer wherever the list is scrolled to.

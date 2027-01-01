@@ -651,8 +651,16 @@ struct ProjectTime: Identifiable, Hashable {
     /// moment by moment. Empty for the longer periods.
     var timed: [TimeSpan] = []
     var guessed: [TimeSpan] = []
+    /// The same day as a list: each unbroken stretch of work, in order.
+    var stretches: [WorkStretch] = []
 
     var id: String { key }
+}
+
+/// An unbroken stretch of work on a project, and the chats used in it, the busiest first.
+struct WorkStretch: Hashable {
+    var span: TimeSpan
+    var chats: [String] = []
 }
 
 /// One day of a period: how long each project was worked on in it.
@@ -672,6 +680,8 @@ struct TimeReport: Hashable {
     /// When the period began and the moment it was added up.
     var start: Double = 0
     var end: Double = 0
+    /// A day gone by, whose chart ends with its work rather than at the present hour.
+    var isPast = false
     /// The period day by day, for the periods longer than one.
     var days: [DayTime] = []
 }

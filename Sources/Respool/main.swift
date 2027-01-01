@@ -175,6 +175,12 @@ if let output = value(after: "--snapshot") {
         if let period = value(after: "--period"), let chosen = TimePeriod.allCases.first(where: { String(describing: $0) == period }) {
             library.timePeriod = chosen
         }
+        if let day = value(after: "--time-day") {
+            // Looks at one day of the time section closely.
+            library.showTime(ofDay: day)
+            library.reloadSync()
+        }
+        Snapshot.showsStretches = arguments.contains("--stretches")
         if arguments.contains("--timer"), let project = library.projects.first {
             library.startTimer(forProject: project.key)
             RunLoop.main.run(until: Date().addingTimeInterval(0.4))
@@ -560,6 +566,33 @@ if arguments.contains("--selftest") {
                   library.time(for: one, in: .week)?.color == library.time(for: one, in: .month)?.color)
             check("the week has seven days and the totals of its days match its rows",
                   library.timeReports[.week]?.days.count == 7)
+
+            // One day looked at closely: a stretch on a day a while back, across its midnight.
+            let midnight = Library.calendar.startOfDay(for: Date().addingTimeInterval(-40 * 86_400))
+            let old = midnight.timeIntervalSince1970, oldKey = Format.dayKey(midnight)
+            library.tracksTimeAutomatically = false
+            try index.run("INSERT INTO time_entries(project_key, started, ended, open) VALUES(?, ?, ?, 0)", [other, old - 600, old + 1800])
+            try index.run("INSERT INTO time_entries(project_key, started, ended, open) VALUES(?, ?, ?, 0)", [other, old + 7200, old + 7800])
+            library.timePeriod = .month
+            library.reloadSync()
+            let month = library.timeReports[.month]
+            library.showTime(ofDay: oldKey); library.reloadSync()
+            check("a day long past has its own report", library.timeReport.isPast && library.timeReport.total == 2400
+                  && library.timeReport.rows.first { $0.key == other }?.stretches.map { $0.span.end - $0.span.start } == [1800, 600])
+            check("looking at an old day leaves the periods alone", library.timeReports[.month]?.rows.map(\.color) == month?.rows.map(\.color)
+                  && library.timeReports[.month]?.rows.map(\.key) == month?.rows.map(\.key))
+            library.shiftTimeDay(by: -1); library.reloadSync()
+            check("the day before holds the part before midnight", library.timeReport.total == 600)
+            library.showTime(ofDay: library.today); library.shiftTimeDay(by: 1)
+            check("the day on show never passes today", library.timeDay == library.today)
+            library.showTime(ofDay: nil)
+            check("closing the day goes back to the period", library.timeReport.days.count > 1)
+            library.timePeriod = .today
+            try index.run("DELETE FROM time_entries WHERE project_key = ?", [other])
+            library.tracksTimeAutomatically = true; library.reloadSync()
+            check("the stretches of today add up to its rows", library.timeReports[.today]?.rows.allSatisfy { row in
+                abs(row.stretches.reduce(0) { $0 + $1.span.end - $1.span.start } - row.total) < 1
+            } == true)
             library.tracksTimeAutomatically = false; library.reloadSync()
             check("with automatic time off only the timer counts",
                   library.timeReports.values.allSatisfy { $0.rows.allSatisfy { $0.automatic == 0 } }

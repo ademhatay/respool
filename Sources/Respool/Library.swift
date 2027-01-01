@@ -207,6 +207,10 @@ final class Library: ObservableObject {
     @Published var timePeriod: TimePeriod {
         didSet { UserDefaults.standard.set(timePeriod.rawValue, forKey: "timePeriod") }
     }
+    /// The day looked at closely in the time section, or nil for the period itself.
+    @Published private(set) var timeDay: String?
+    /// The report of `timeDay`, once it has been added up.
+    @Published private(set) var dayReport: TimeReport?
     @Published var showsTime: Bool {
         didSet { UserDefaults.standard.set(showsTime, forKey: "showsTime") }
     }
@@ -403,6 +407,7 @@ final class Library: ObservableObject {
         var tagged: [SessionRecord]?
         var week: [DaySummary] = []
         var timeReports: [TimePeriod: TimeReport] = [:]
+        var dayReport: TimeReport?
         var runningTimer: RunningTimer?
         var runningTimers: [RunningTimer] = []
         var lastTimeEntries: [String: TimeEntry] = [:]
@@ -420,13 +425,16 @@ final class Library: ObservableObject {
         var hidden: Set<String> = []
         var automaticTime = true
         var idleGap: TimeInterval = 900
+        /// A day to report on besides the periods.
+        var day: String?
     }
 
     private var projectArrangement: ProjectArrangement {
         ProjectArrangement(
             sort: projectSort, hideSingle: hidesSingleSessionProjects,
             hideInactive: hidesInactiveProjects, hidden: hiddenProjects,
-            automaticTime: tracksTimeAutomatically, idleGap: TimeInterval(idleGapMinutes * 60)
+            automaticTime: tracksTimeAutomatically, idleGap: TimeInterval(idleGapMinutes * 60),
+            day: timeDay
         )
     }
 
@@ -440,7 +448,8 @@ final class Library: ObservableObject {
             )
             DispatchQueue.main.async {
                 // A filter changed while this was loading; a newer reload is already on its way.
-                guard organization == self.organizationFilter, tag == self.tagFilter else { return }
+                guard organization == self.organizationFilter, tag == self.tagFilter,
+                      arrangement.day == self.timeDay else { return }
                 self.apply(snapshot)
             }
         }
@@ -463,6 +472,7 @@ final class Library: ObservableObject {
         notes = snapshot.notes
         week = snapshot.week
         timeReports = snapshot.timeReports
+        dayReport = snapshot.dayReport
         runningTimer = snapshot.runningTimer
         runningTimers = snapshot.runningTimers
         lastTimeEntries = snapshot.lastTimeEntries
@@ -762,7 +772,9 @@ final class Library: ObservableObject {
             .week: (calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? dayStart).timeIntervalSince1970,
             .month: (calendar.dateInterval(of: .month, for: now)?.start ?? dayStart).timeIntervalSince1970,
         ]
-        let earliest = starts.values.min() ?? nowStamp
+        let periodsStart = starts.values.min() ?? nowStamp
+        let chosenDay = arrangement.day.flatMap(Format.date(fromDayKey:)).flatMap { calendar.dateInterval(of: .day, for: $0) }
+        let earliest = min(periodsStart, chosenDay?.start.timeIntervalSince1970 ?? periodsStart)
 
         var manual: [String: [TimeSpan]] = [:]
         try? readDB.query(
@@ -787,15 +799,15 @@ final class Library: ObservableObject {
             ?? snapshot.runningTimers.max { $0.started < $1.started }
 
         var automatic: [String: [TimeSpan]] = [:]
+        var moments: [String: [(stamp: Double, session: String)]] = [:]
         if arrangement.automaticTime {
-            var stamps: [String: [Double]] = [:]
             try? readDB.query("SELECT session_id, ts FROM messages WHERE ts >= ?", [earliest]) { row in
                 guard let id = row.text(0), let stamp = row.double(1), stamp <= nowStamp,
                       let key = snapshot.sessions[id]?.projectKey else { return }
-                stamps[key, default: []].append(stamp)
+                moments[key, default: []].append((stamp, id))
             }
-            for (key, list) in stamps {
-                automatic[key] = TimeMath.blocks(list.sorted(), gap: arrangement.idleGap)
+            for (key, list) in moments {
+                automatic[key] = TimeMath.blocks(list.map(\.stamp).sorted(), gap: arrangement.idleGap)
             }
         }
 
@@ -804,31 +816,42 @@ final class Library: ObservableObject {
         var lengths: [(key: String, length: TimeInterval)] = []
         for key in keys {
             let spans: [TimeSpan] = (manual[key] ?? []) + (automatic[key] ?? [])
-            lengths.append((key, TimeMath.length(TimeMath.merged(spans))))
+            // Looking at an older day must not change the colors of this month.
+            lengths.append((key, TimeMath.length(TimeMath.clipped(TimeMath.merged(spans), from: periodsStart, to: nowStamp))))
         }
         lengths.sort { $0.length == $1.length ? $0.key < $1.key : $0.length > $1.length }
         var colors: [String: Int] = [:]
         for (index, entry) in lengths.prefix(TimePalette.count).enumerated() { colors[entry.key] = index }
 
-        for period in TimePeriod.allCases {
-            let from = starts[period] ?? nowStamp
-            var report = TimeReport(start: from, end: nowStamp)
+        /// The chats used in a stretch, by how much was said in each.
+        func chats(of key: String, in span: TimeSpan) -> [String] {
+            var counts: [String: Int] = [:]
+            for moment in moments[key] ?? [] where moment.stamp >= span.start && moment.stamp <= span.end {
+                counts[moment.session, default: 0] += 1
+            }
+            return counts.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+                .compactMap { snapshot.sessions[$0.key]?.title }
+        }
+
+        func report(from: Double, to end: Double, isDay: Bool) -> (TimeReport, [String: [TimeSpan]]) {
+            var report = TimeReport(start: from, end: end, isPast: end < nowStamp)
             var everything: [TimeSpan] = []
             var spansByKey: [String: [TimeSpan]] = [:]
             for key in keys {
-                let timed = TimeMath.clipped(TimeMath.merged(manual[key] ?? []), from: from, to: nowStamp)
-                let guessed = TimeMath.clipped(automatic[key] ?? [], from: from, to: nowStamp)
+                let timed = TimeMath.clipped(TimeMath.merged(manual[key] ?? []), from: from, to: end)
+                let guessed = TimeMath.clipped(automatic[key] ?? [], from: from, to: end)
                 let both = TimeMath.merged(timed + guessed)
                 let total = TimeMath.length(both)
                 // Under a minute is not worth a row, unless its timer is running right now.
-                guard total >= 60 || snapshot.runningTimers.contains(where: { $0.projectKey == key }) else { continue }
+                guard total >= 60 || (!report.isPast && snapshot.runningTimers.contains { $0.projectKey == key }) else { continue }
                 var row = ProjectTime(
                     key: key, name: name(key), manual: TimeMath.length(timed),
                     automatic: TimeMath.length(guessed), total: total, color: colors[key]
                 )
-                if period == .today {
+                if isDay {
                     row.timed = timed
                     row.guessed = guessed
+                    row.stretches = both.map { WorkStretch(span: $0, chats: chats(of: key, in: $0)) }
                 }
                 report.rows.append(row)
                 spansByKey[key] = both
@@ -836,6 +859,15 @@ final class Library: ObservableObject {
             }
             report.rows.sort { $0.total == $1.total ? $0.key < $1.key : $0.total > $1.total }
             report.total = TimeMath.length(TimeMath.merged(everything))
+            return (report, spansByKey)
+        }
+
+        if let chosenDay, chosenDay.start <= now {
+            let end = min(chosenDay.end.timeIntervalSince1970, nowStamp)
+            snapshot.dayReport = report(from: chosenDay.start.timeIntervalSince1970, to: end, isDay: true).0
+        }
+        for period in TimePeriod.allCases {
+            var (report, spansByKey) = report(from: starts[period] ?? nowStamp, to: nowStamp, isDay: period == .today)
             if period != .today, let whole = calendar.dateInterval(of: period == .week ? .weekOfYear : .month, for: now) {
                 var day = whole.start
                 while day < whole.end, let next = calendar.date(byAdding: .day, value: 1, to: day) {
@@ -2045,7 +2077,30 @@ final class Library: ObservableObject {
 
     // MARK: - Time tracking
 
-    var timeReport: TimeReport { timeReports[timePeriod] ?? TimeReport() }
+    var timeReport: TimeReport {
+        (timeDay == nil ? timeReports[timePeriod] : dayReport) ?? TimeReport()
+    }
+
+    /// True when the time section shows a single day, hour by hour.
+    var showsSingleDay: Bool { timeDay != nil || timePeriod == .today }
+
+    /// Looks at one day closely; nil goes back to the period. The day on show stays until the
+    /// new one has been added up.
+    func showTime(ofDay day: String?) {
+        // Today has its own report, unless it was opened from the week or the month.
+        let day = day == today && timePeriod == .today ? nil : day
+        guard day != timeDay else { return }
+        timeDay = day
+        if day == nil { dayReport = nil } else { reload() }
+    }
+
+    /// Moves the day on show, never past today.
+    func shiftTimeDay(by step: Int) {
+        guard let date = Format.date(fromDayKey: timeDay ?? today),
+              let moved = Self.calendar.date(byAdding: .day, value: step, to: date) else { return }
+        let key = Format.dayKey(moved)
+        if key <= today { showTime(ofDay: key) }
+    }
 
     func time(for key: String, in period: TimePeriod) -> ProjectTime? {
         timeReports[period]?.rows.first { $0.key == key }

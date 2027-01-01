@@ -5,6 +5,8 @@ import SwiftUI
 enum Snapshot {
     /// Set by `--hover`, so that a drawing shows what only appears while the pointer is over a row.
     static var showsHover = false
+    /// Set by `--stretches`, so that each project's day is drawn opened.
+    static var showsStretches = false
     /// Draws the welcome screen the same way.
     static func renderWelcome(library: Library, to path: String, dark: Bool) -> Bool {
         let content = OnboardingView(library: library, finish: {})

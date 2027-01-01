@@ -416,6 +416,12 @@ enum L10n {
     static var startTimer: String { tr("Sayacı başlat", "Start the timer") }
     static var stopTimer: String { tr("Sayacı durdur", "Stop the timer") }
     static var changePeriod: String { tr("Dönemi değiştir", "Change the period") }
+    static var previousDay: String { tr("Önceki gün", "Previous day") }
+    static var nextDay: String { tr("Sonraki gün", "Next day") }
+    static func backTo(_ period: String) -> String { tr("Geri dön: \(period)", "Back to: \(period)") }
+    static var showStretches: String { tr("Çalışma aralıklarını göster", "Show the stretches of work") }
+    static var hideStretches: String { tr("Çalışma aralıklarını gizle", "Hide the stretches of work") }
+    static var noTimeOnDay: String { tr("Bu günde süre yok", "No time on this day") }
     static var noTimeYet: String { tr("Bu dönemde süre yok", "No time in this period") }
     static var worked: String { tr("Çalışma", "Worked") }
     static var totalTime: String { tr("Toplam", "Total") }
